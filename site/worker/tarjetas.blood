@@ -1,0 +1,157 @@
+/// Handicap card selection: the eight best scores out of the last twenty processed cards.
+/// Pure core (`caps: []`): no host access, no FFI.
+namespace hcp_tarjetas
+
+@derive(Copy)
+priv struct Candidate {
+    priv key: f64
+    priv min_id: u64
+    priv id1: u64
+    priv id2: u64
+    priv paired: bool
+}
+
+@derive(Copy)
+priv struct Hole9 {
+    priv diff: f64
+    priv id: u64
+}
+
+priv fn hole_less(a: Hole9, b: Hole9) -> bool {
+    if a.diff < b.diff { return true }
+    if a.diff > b.diff { return false }
+    a.id < b.id
+}
+
+priv fn cand_before(a: Candidate, b: Candidate) -> bool {
+    if a.key < b.key { return true }
+    if a.key > b.key { return false }
+    a.min_id < b.min_id
+}
+
+/// Returns the ids of the cards used for the handicap (the eight best candidates).
+pub fn select_best(cards: [hcp_model.Tarjeta]) -> Vec<u64> {
+    let nine: Vec<Hole9> = []
+    for card in cards {
+        if card.is_9_holes {
+            nine.push(Hole9 { diff: card.diferencial, id: card.id })
+        }
+    }
+
+    let sorted9: Vec<Hole9> = Vec.with_capacity(nine.len())
+    if nine.len() > 0u64 {
+        let used9 = Vec.filled(nine.len(), 0u8)
+        let k: u64 = 0
+        while k < nine.len() {
+            let best: u64 = nine.len()
+            for i in 0..nine.len() {
+                if used9[i] == 0u8 && (best == nine.len() || hole_less(nine[i], nine[best])) {
+                    best = i
+                }
+            }
+            if best == nine.len() { break }
+            used9[best] = 1u8
+            sorted9.push(nine[best])
+            k += 1u64
+        }
+    }
+
+    let cands: Vec<Candidate> = Vec.with_capacity(cards.len())
+    let pair_count = sorted9.len() / 2u64
+    let p: u64 = 0
+    while p < pair_count {
+        let a = sorted9[p * 2u64]
+        let b = sorted9[p * 2u64 + 1u64]
+        let min_id = if a.id < b.id { a.id } else { b.id }
+        cands.push(Candidate {
+            key: a.diff + b.diff,
+            min_id: min_id,
+            id1: a.id,
+            id2: b.id,
+            paired: true,
+        })
+        p += 1u64
+    }
+    for card in cards {
+        if !card.is_9_holes {
+            cands.push(Candidate {
+                key: card.diferencial,
+                min_id: card.id,
+                id1: card.id,
+                id2: 0u64,
+                paired: false,
+            })
+        }
+    }
+
+    let out: Vec<u64> = []
+    let usedc = Vec.filled(cands.len(), 0u8)
+    let count: u64 = 0
+    while count < 8u64 && count < cands.len() {
+        let best: u64 = cands.len()
+        for i in 0..cands.len() {
+            if usedc[i] == 0u8 && (best == cands.len() || cand_before(cands[i], cands[best])) {
+                best = i
+            }
+        }
+        if best == cands.len() { break }
+        usedc[best] = 1u8
+        let chosen = cands[best]
+        out.push(chosen.id1)
+        if chosen.paired { out.push(chosen.id2) }
+        count += 1u64
+    }
+    out
+}
+
+priv fn contains_id(ids: [u64], id: u64) -> bool {
+    for x in ids {
+        if x == id { return true }
+    }
+    false
+}
+
+/// Splits processed/unprocessed cards, keeps the last 20 processed and marks the best eight,
+/// optionally appending the older processed cards as `historica`.
+pub fn build_rows(all: Vec<hcp_model.Tarjeta>, todas: bool) -> Vec<hcp_model.Tarjeta> {
+    let processed: Vec<hcp_model.Tarjeta> = []
+    let unprocessed: Vec<hcp_model.Tarjeta> = []
+    for card in all {
+        if card.processed {
+            processed.push(card.clone())
+        } else {
+            unprocessed.push(card.clone())
+        }
+    }
+
+    let last_n = if processed.len() < 20u64 { processed.len() } else { 20u64 }
+    let selected: Vec<u64> = if last_n > 0u64 {
+        let pv: [hcp_model.Tarjeta] = processed.view_of()
+        select_best(pv[0u64..last_n])
+    } else {
+        Vec.new()
+    }
+
+    let result: Vec<hcp_model.Tarjeta> = Vec.with_capacity(unprocessed.len() + processed.len())
+    for card in move unprocessed { result.push(move card) }
+
+    let index: u64 = 0
+    for card in move processed {
+        if index < 20u64 {
+            let row_card = card
+            if contains_id(selected, row_card.id) {
+                row_card.selected = true
+            } else {
+                row_card.selected = false
+            }
+            result.push(move row_card)
+        } else if todas {
+            let hist = card
+            hist.historica = true
+            hist.selected = false
+            result.push(move hist)
+        }
+        index += 1u64
+    }
+    result
+}

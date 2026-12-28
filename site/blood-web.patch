@@ -1,0 +1,108 @@
+diff --git a/js/blood-worker.js b/js/blood-worker.js
+index 114a0c2..3b91fc6 100644
+--- a/js/blood-worker.js
++++ b/js/blood-worker.js
+@@ -114,6 +114,7 @@ export function decodeWorkerAction(bytes) {
+       method: tail.slice(b + 1, c),
+       url: tail.slice(c + 1),
+       headers,
++      body,
+     };
+   }
+   throw new Error(`blood-worker: unknown action "${head}"`);
+@@ -136,7 +137,7 @@ async function runFetchAction(action, env, ctx, bodyText) {
+   if (canCache) {
+     try {
+       const hit = await cache.match(key);
+-      if (hit) return { status: hit.status, body: await hit.text() };
++      if (hit) return { status: hit.status, body: new Uint8Array(await hit.arrayBuffer()) };
+     } catch {
+       // Cache lookup failures fall through to the network.
+     }
+@@ -145,11 +146,11 @@ async function runFetchAction(action, env, ctx, bodyText) {
+     const res = await fetch(action.url, {
+       method: action.method,
+       headers: h,
+-      body: hasBody ? bodyText : undefined,
++      body: hasBody ? action.body : undefined,
+     });
+-    const text = await res.text();
++    const bytes = new Uint8Array(await res.arrayBuffer());
+     if (canCache && res.ok && typeof cache.put === "function") {
+-      const toCache = new Response(text, {
++      const toCache = new Response(bytes, {
+         status: res.status,
+         headers: {
+           "content-type": res.headers.get("content-type") || "text/plain; charset=utf-8",
+@@ -160,9 +161,9 @@ async function runFetchAction(action, env, ctx, bodyText) {
+       if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(put);
+       else await put;
+     }
+-    return { status: res.status, body: text };
++    return { status: res.status, body: bytes };
+   } catch (e) {
+-    return { status: 0, body: String((e && e.message) || e) };
++    return { status: 0, body: te.encode(String((e && e.message) || e)) };
+   }
+ }
+ 
+@@ -225,7 +226,7 @@ async function settle(ex, handle, bytes, env, ctx, bodyText) {
+     const action = decodeWorkerAction(bytes);
+     if (action.kind !== "FETCH") return action;
+     const res = await runFetchAction(action, env, ctx, bodyText);
+-    bytes = callResume(ex, handle, action.reqId, res.status, te.encode(res.body));
++    bytes = callResume(ex, handle, action.reqId, res.status, res.body);
+   }
+   throw new Error("blood-worker: too many fetch steps");
+ }
+@@ -382,7 +383,9 @@ export function createWorker(wasmModuleOrBytes) {
+       if (request.method !== "GET" && request.method !== "HEAD") {
+         bodyText = await request.clone().text();
+       }
+-      const reqBytes = te.encode(encodeWorkerReq(request.method, request.url, request.headers, bodyText, env));
++      const reqHeaders = new Headers(request.headers);
++      reqHeaders.set("x-bw-now", String(Date.now()));
++      const reqBytes = te.encode(encodeWorkerReq(request.method, request.url, reqHeaders, bodyText, env));
+       const inBuf = alloc(e, reqBytes);
+       try {
+         const action = await invoke(e, inBuf, env, ctx, bodyText);
+diff --git a/pkg/web/worker.blood b/pkg/web/worker.blood
+index b3487f5..943bd41 100644
+--- a/pkg/web/worker.blood
++++ b/pkg/web/worker.blood
+@@ -92,7 +92,8 @@ pub fn WorkerReq.header(r: WorkerReq, name: str) -> Option<str> {
+ ///              `PROXY <method> <url>` | `ASSET <imm> <noindex>` |
+ ///              `FETCH <req_id> <ttl> <method> <url>` | `STREAM <req_id> <status> <delay_ms>`
+ ///   then `H:<name>:<value>` request/action headers, `R:<name>:<value>` response headers,
+-///   a blank line, and the body: raw for `Reply`, base64 for `ReplyBytes`, a chunk for `Stream`.
++///   a blank line, and the body: raw for `Reply` and `Fetch`, base64 for `ReplyBytes`, a chunk
++///   for `Stream`.
+ /// A `Fetch` resumed with `status == 0` means the JS fetch threw (body holds the message).
+ pub enum WorkerAction {
+     Reply { status: u16, headers: Vec<Header>, body: str }
+@@ -100,7 +101,7 @@ pub enum WorkerAction {
+     Redirect { status: u16, location: str }
+     Proxy { url: str, method: str, headers: Vec<Header>, resp_headers: Vec<Header> }
+     Asset { headers: Vec<Header>, cache_immutable_if_v: bool, noindex: bool }
+-    Fetch { req_id: u32, url: str, method: str, headers: Vec<Header>, cache_ttl_s: u32 }
++    Fetch { req_id: u32, url: str, method: str, headers: Vec<Header>, body: str = "", cache_ttl_s: u32 }
+     /// Sends `chunk`, waits for the client to want more and then `delay_ms`, and resumes the
+     /// handler with `req_id` (nonzero), status 200, and an empty body. The first `Stream` sets the
+     /// status and headers. Later steps may return `Stream` or `Fetch`; a `Reply` or `ReplyBytes`
+@@ -203,7 +204,7 @@ pub fn WorkerAction.encode(a: WorkerAction) -> str {
+             wrk_push_hdrs(mut out, "H:", headers)
+             out.push_byte('\n')
+         }
+-        .Fetch { req_id, url, method, headers, cache_ttl_s } => {
++        .Fetch { req_id, url, method, headers, body, cache_ttl_s } => {
+             out.push_str("FETCH ")
+             out.push_u64(req_id.to_u64())
+             out.push_byte(' ')
+@@ -215,6 +216,7 @@ pub fn WorkerAction.encode(a: WorkerAction) -> str {
+             out.push_byte('\n')
+             wrk_push_hdrs(mut out, "H:", headers)
+             out.push_byte('\n')
++            out.push_str(body)
+         }
+         .Stream { req_id, status, headers, chunk, delay_ms } => {
+             out.push_str("STREAM ")

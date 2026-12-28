@@ -1,0 +1,332 @@
+/// Pure-Blood Cloudflare Worker for consulta de handicap.
+/// Pure core (`caps: []`): the host shim only runs the encoded `web.WorkerAction`.
+namespace hcp_worker
+
+const AAG_URL: str = "https://www.aag.org.ar/cake/Usuarios/getTarjetas/"
+const VISTA_URL: str = "http://www.vistagolf.com.ar/handicap/FiltroArg.asp"
+
+/// Connection state carried across fetch steps.
+pub struct HttpConn {
+    pub req: web.WorkerReq
+    pub last: str
+    pub stage: u8
+    pub search: str
+    pub api: bool
+    pub matricula: str
+    pub todas: bool
+    pub cards: Vec<hcp_model.Tarjeta>
+}
+
+pub fn HttpConn.new(req: web.WorkerReq) -> HttpConn {
+    let cards: Vec<hcp_model.Tarjeta> = []
+    HttpConn {
+        req: req.clone(),
+        last: "",
+        stage: 0u8,
+        search: "",
+        api: false,
+        matricula: "",
+        todas: false,
+        cards: move cards,
+    }
+}
+
+/// Route state captured alongside `handle_start` and copied into `HttpConn`.
+pub struct RouteState {
+    pub stage: u8
+    pub search: str
+    pub api: bool
+    pub matricula: str
+    pub todas: bool
+}
+
+pub fn RouteState.new() -> RouteState {
+    RouteState { stage: 0u8, search: "", api: false, matricula: "", todas: false }
+}
+
+priv fn req_now_ms(req: web.WorkerReq) -> u64 {
+    match req.header("x-bw-now") {
+        .Some(v) => {
+            let ms = std.text.parse_u64(v) catch {
+                std.Malformed { .. } => 0u64,
+                std.Overflow { .. } => 0u64,
+            }
+            ms
+        }
+        .None => 0u64,
+    }
+}
+
+priv fn html_reply_with(status: u16, method: str, move html: str, move hs: Vec<web.Header>) -> web.WorkerAction {
+    let body = if method == "HEAD" { "" } else { html }
+    web.WorkerAction.Reply { status: status, headers: move hs, body: body }
+}
+
+priv fn server_error(method: str) -> web.WorkerAction {
+    let hs: Vec<web.Header> = []
+    hs.push(web.Header.new("Content-Type", "text/plain; charset=utf-8"))
+    hs.push(web.Header.new("X-Content-Type-Options", "nosniff"))
+    hs.push(web.Header.new("Cache-Control", "no-store"))
+    let body = if method == "HEAD" { "" } else { "Internal Server Error\n" }
+    web.WorkerAction.Reply { status: 500u16, headers: move hs, body: body }
+}
+
+priv fn search_fetch(q: str) -> web.WorkerAction {
+    let key = if hcp_util.is_digits(q) { "TxtNroMatricula" } else { "TxtApellido" }
+    let body = "${key}=${hcp_util.form_encode_latin1(q)}"
+    let hs: Vec<web.Header> = []
+    hs.push(web.Header.new("Content-Type", "application/x-www-form-urlencoded"))
+    web.WorkerAction.Fetch {
+        req_id: 1u32,
+        url: VISTA_URL.clone(),
+        method: "POST",
+        headers: move hs,
+        body: move body,
+        cache_ttl_s: 0u32,
+    }
+}
+
+/// True when the browser sent an explicit `?` with nothing after it (the form submits `/tarjetas/<m>?`).
+priv fn has_empty_query(req: web.WorkerReq) -> bool {
+    req.query.is_empty() && req.url.ends_with("?")
+}
+
+pub fn handle_start(req: web.WorkerReq) -> web.WorkerAction {
+    if req.path == "/styles.css" || req.path == "/favicon.ico" || req.path == "/robots.txt" || req.path == "/blood-dom.js" || req.path == "/app.wasm" {
+        let hs = hcp_pages.asset_headers()
+        return web.WorkerAction.asset_with(move hs, false)
+    }
+    let method = req.method.clone()
+    if method != "GET" && method != "HEAD" {
+        let html = hcp_pages.render_not_found_page()
+        let hs = hcp_pages.html_no_store()
+        return html_reply_with(404u16, method, move html, move hs)
+    }
+    if req.path == "/" {
+        if has_empty_query(req) {
+            return web.WorkerAction.redirect(301u16, "/")
+        }
+        let raw_q = hcp_util.query_param(req.query, "q")
+        let q = raw_q.trim()
+        if hcp_util.is_safe_search(q) {
+            return search_fetch(q)
+        }
+        let empty: Vec<hcp_model.Player> = []
+        let html = hcp_pages.render_home_page(empty, "", true)
+        let hs = hcp_pages.home_headers(req_now_ms(req))
+        return html_reply_with(200u16, method, move html, move hs)
+    }
+    if req.path == "/api/find-players" {
+        let raw_s = hcp_util.query_param(req.query, "searchString")
+        let s = raw_s.trim()
+        if !hcp_util.is_safe_search(s) {
+            let hs = hcp_pages.api_headers(req_now_ms(req))
+            let body = if method == "HEAD" { "" } else { "[]" }
+            return web.WorkerAction.Reply { status: 200u16, headers: move hs, body: body }
+        }
+        return search_fetch(s)
+    }
+    if req.path.starts_with("/tarjetas/") {
+        let m = req.path[10u64..req.path.len()].clone()
+        if m.len() == 0u64 || !hcp_util.is_digits(m) || m.len() > 12u64 {
+            let html = hcp_pages.render_tarjetas_not_found(m)
+            let hs = hcp_pages.html_no_store()
+            return html_reply_with(404u16, method, move html, move hs)
+        }
+        if has_empty_query(req) {
+            return web.WorkerAction.redirect(301u16, "/tarjetas/${m}")
+        }
+        let url = "${AAG_URL}${m}"
+        let hs: Vec<web.Header> = []
+        hs.push(web.Header.new("Accept", "application/json"))
+        return web.WorkerAction.Fetch {
+            req_id: 1u32,
+            url: url,
+            method: "GET",
+            headers: move hs,
+            body: "",
+            cache_ttl_s: 3600u32,
+        }
+    }
+    let html = hcp_pages.render_not_found_page()
+    let hs = hcp_pages.html_no_store()
+    html_reply_with(404u16, method, move html, move hs)
+}
+
+/// Captures the route state that a later resume step needs, mirroring `handle_start`.
+priv fn capture_state(req: web.WorkerReq, mut st: RouteState) {
+    if req.path == "/" {
+        if !has_empty_query(req) {
+            let raw_q = hcp_util.query_param(req.query, "q")
+            let q = raw_q.trim()
+            if hcp_util.is_safe_search(q) {
+                st.stage = 0u8
+                st.search = q.clone()
+                st.api = false
+            }
+        }
+    } else if req.path == "/api/find-players" {
+        let raw_s = hcp_util.query_param(req.query, "searchString")
+        let s = raw_s.trim()
+        if hcp_util.is_safe_search(s) {
+            st.stage = 0u8
+            st.search = s.clone()
+            st.api = true
+        }
+    } else if req.path.starts_with("/tarjetas/") {
+        let m = req.path[10u64..req.path.len()].clone()
+        if m.len() > 0u64 && m.len() <= 12u64 && hcp_util.is_digits(m) && !has_empty_query(req) {
+            let t_param = hcp_util.query_param(req.query, "todas")
+            st.stage = 1u8
+            st.matricula = m.clone()
+            st.todas = t_param == "1" || t_param == "true"
+        }
+    }
+}
+
+/// Resumes the handler after a host fetch step, mutating the connection state.
+pub fn handle_resume(mut conn: HttpConn, req_id: u32, status: u32, body: [u8]) -> web.WorkerAction {
+    let now_ms = req_now_ms(conn.req)
+    let method = conn.req.method.clone()
+    if conn.stage == 0u8 {
+        if req_id == 1u32 {
+            let ok = status == 200u32
+            let players: Vec<hcp_model.Player> = if ok { hcp_vista.parse_players(body) } else { [] }
+            if conn.api {
+                let json = hcp_api.players_json(players.view_of())
+                let hs = if ok { hcp_pages.api_headers(now_ms) } else { hcp_pages.json_no_store() }
+                let out_body = if method == "HEAD" { "" } else { json }
+                return web.WorkerAction.Reply { status: 200u16, headers: move hs, body: move out_body }
+            }
+            let html = hcp_pages.render_home_page(players, conn.search, ok)
+            let hs = if ok { hcp_pages.home_headers(now_ms) } else { hcp_pages.html_no_store() }
+            return html_reply_with(200u16, method, move html, move hs)
+        }
+        return server_error(method)
+    }
+    if conn.stage == 1u8 {
+        if req_id == 1u32 {
+            if status != 200u32 {
+                let html = hcp_pages.render_tarjetas_error()
+                let hs = hcp_pages.html_no_store()
+                return html_reply_with(502u16, method, move html, move hs)
+            }
+            match hcp_aag.parse_tarjetas(body) {
+                .Some(cards) => {
+                    conn.cards = cards
+                    conn.stage = 2u8
+                    let hs: Vec<web.Header> = []
+                    hs.push(web.Header.new("Content-Type", "application/x-www-form-urlencoded"))
+                    let fetch_body = "TxtNroMatricula=${hcp_util.form_encode(conn.matricula)}"
+                    return web.WorkerAction.Fetch {
+                        req_id: 2u32,
+                        url: VISTA_URL.clone(),
+                        method: "POST",
+                        headers: move hs,
+                        body: fetch_body,
+                        cache_ttl_s: 0u32,
+                    }
+                }
+                .None => {
+                    let html = hcp_pages.render_tarjetas_error()
+                    let hs = hcp_pages.html_no_store()
+                    return html_reply_with(502u16, method, move html, move hs)
+                }
+            }
+        }
+        return server_error(method)
+    }
+    if conn.stage == 2u8 && req_id == 2u32 {
+        let player: Option<hcp_model.Player> = if status == 200u32 {
+            let ps = hcp_vista.parse_players(body)
+            if ps.len() > 0u64 { .Some(ps[0].clone()) } else { .None }
+        } else {
+            .None
+        }
+        let valid_until = if status == 200u32 { hcp_vista.parse_valid_until(body) } else { "" }
+        let all = conn.cards.clone()
+        let rows = hcp_tarjetas.build_rows(all, conn.todas)
+        let html = hcp_pages.render_tarjetas_page(rows, player, valid_until, conn.matricula, conn.todas)
+        let hs = hcp_pages.tarjetas_headers(now_ms)
+        return html_reply_with(200u16, method, move html, move hs)
+    }
+    server_error(method)
+}
+
+priv fn wrk_write_str(s: str, mut out: [u8]) -> u32 {
+    let n: u64 = s.len()
+    if out.len() < n {
+        return n.to_u32()
+    }
+    for i in 0..n {
+        out[i] = s.byte(i)
+    }
+    n.to_u32()
+}
+
+@export("bw_http_start")
+pub fn bw_http_start(in_bytes: [u8]) -> u64 {
+    let raw = std.text.from_utf8_lossy(in_bytes)
+    let req = web.WorkerReq.parse(raw)
+    let cards: Vec<hcp_model.Tarjeta> = []
+    std.hot.box_new(HttpConn {
+        req: move req,
+        last: "",
+        stage: 0u8,
+        search: "",
+        api: false,
+        matricula: "",
+        todas: false,
+        cards: move cards,
+    })
+}
+
+@export("bw_http_resume")
+pub fn bw_http_resume(handle: u64, req_id: u32, status: u32, body: [u8], mut out: [u8]) -> u32 {
+    let .Some(conn) = std.hot.try_box_take<HttpConn>(handle) else { return 0u32 }
+    let action = if req_id == 0u32 {
+        let act = handle_start(conn.req)
+        let st = RouteState.new()
+        capture_state(conn.req, mut st)
+        conn.stage = st.stage
+        conn.search = st.search
+        conn.api = st.api
+        conn.matricula = st.matricula
+        conn.todas = st.todas
+        act
+    } else {
+        handle_resume(mut conn, req_id, status, body)
+    }
+    let enc = web.WorkerAction.encode(action)
+    let n = wrk_write_str(enc, mut out)
+    conn.last = enc
+    let _ = std.hot.try_box_put<HttpConn>(handle, move conn)
+    n
+}
+
+@export("bw_http_flush")
+pub fn bw_http_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(conn) = std.hot.try_box_take<HttpConn>(handle) else { return 0u32 }
+    let n = wrk_write_str(conn.last, mut out)
+    let _ = std.hot.try_box_put<HttpConn>(handle, move conn)
+    n
+}
+
+@export("bw_http_close")
+pub fn bw_http_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<HttpConn>(handle) { return 1u32 }
+    0u32
+}
+
+@export("bw_http_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4257_4f50u32 {
+        let empty: [u8; 1] = [0u8]
+        let scratch: [u8; 2048] = [0u8; 2048]
+        let h = bw_http_start(empty)
+        let _ = bw_http_resume(h, 0u32, 0u32, empty, mut scratch)
+        let _ = bw_http_flush(h, mut scratch)
+        let _ = bw_http_close(h)
+    }
+    0x4257_4f50u32
+}

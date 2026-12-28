@@ -1,0 +1,242 @@
+namespace hcp_worker_tests
+
+const AAG_URL: str = "https://www.aag.org.ar/cake/Usuarios/getTarjetas/"
+const VISTA_URL: str = "http://www.vistagolf.com.ar/handicap/FiltroArg.asp"
+
+priv fn t_raw(method: str, url: str, host: str, path: str, query: str, canonical: str, any: bool) -> str {
+    let flag = if any { "1" } else { "0" }
+    "${method}\n${url}\n${host}\n${path}\n${query}\n${canonical}\n${flag}\n\n"
+}
+
+priv fn t_req(method: str, url: str, host: str, path: str, query: str, canonical: str, any: bool) -> web.WorkerReq {
+    web.WorkerReq.parse(t_raw(method, url, host, path, query, canonical, any))
+}
+
+const VISTA_MIN: str = r#"<html><body><table id="table31"><tr><td>HANDICAP V&aacute;lido hasta el 24/12/2026</td></tr></table><table id="table19"><tr><td></td></tr><tr><td>Matricula</td><td>Apellido</td><td>HCP INDEX</td><td>CLUB</td></tr><tr><td>100627</td><td>GOMEZ , ROBERTO JUAN</td><td>27,1</td><td>GOLF CLUB JOSE JURADO</td></tr></table></body></html>"#
+
+const AAG_MIN: str = r#"[{"FechaCarga":"2026-01-06T12:55:05.743","FechaTorneo":"2026-01-03T00:00:00","TipoTarjeta":"18","NombreClub":"141 - GOLF CLUB JOSE JURADO ","Score":110,"ScoreAjustado":108,"Diferencial":34.8,"CourseRating":68.9,"SlopeRating":127,"PCC":0,"ESR":0,"Procesado":true}]"#
+
+test "GET / renders the home page with security headers" {
+    let req = t_req("GET", "https://handicap.example/", "handicap.example", "/", "", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("REPLY 200\n")
+    assert enc.contains("H:Content-Type:text/html; charset=utf-8\n")
+    assert enc.contains("H:X-Content-Type-Options:nosniff\n")
+    assert enc.contains("H:Referrer-Policy:strict-origin-when-cross-origin\n")
+    assert enc.contains("H:Cross-Origin-Opener-Policy:same-origin\n")
+    assert enc.contains("H:Content-Security-Policy:default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'\n")
+    assert enc.contains("H:Cache-Control:public, max-age=0, must-revalidate\n")
+    assert enc.contains("H:CDN-Cache-Control:public, max-age=3600\n")
+    assert enc.contains("<html lang=\"es\">")
+    assert enc.contains("<title>Consulta de handicap</title>")
+    assert enc.contains("<meta name=\"description\" content=\"Consulta de handicap\">")
+    assert enc.contains("<link rel=\"stylesheet\" href=\"/styles.css\">")
+    assert enc.contains("<link rel=\"icon\" href=\"/favicon.ico\"")
+    assert enc.contains("<nav")
+    assert enc.contains("<a href=\"/\"")
+    assert enc.contains("Consulta de hándicap")
+    assert enc.contains("<div data-bw-island=\"player-chooser\" data-bw-src=\"/app.wasm\" data-bw-on=\"load\">")
+    assert enc.contains("<div data-b=\"1\" class=\"chooser\">")
+    assert enc.contains("<form data-b=\"2\" method=\"get\" action=\"/\">")
+    assert enc.contains("<input data-b=\"3\" type=\"text\" class=\"chooser-input\" placeholder=\"Matrícula o apellido\" autocomplete=\"off\" role=\"combobox\" aria-expanded=\"false\" aria-controls=\"player-results\" aria-autocomplete=\"list\" value=\"\" name=\"q\">")
+    assert !enc.contains("<button")
+    assert !enc.contains("Buscar")
+    assert enc.contains("aria-hidden=\"true\"")
+    assert enc.contains("<script type=\"module\" src=\"/blood-dom.js\"></script>")
+    assert enc.contains("<p class=\"intro\">Elija un jugador para consultar sus últimas 20 tarjetas.</p>")
+    assert enc.contains("<div id=\"tarjetas-loader\" hidden role=\"status\" aria-live=\"polite\">")
+    assert enc.contains("Cargando tarjetas del jugador...")
+    assert !enc.contains("<script>")
+    assert !enc.contains("__bw_q")
+}
+
+test "HEAD / replies with an empty body" {
+    let req = t_req("HEAD", "https://handicap.example/", "handicap.example", "/", "", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("REPLY 200\n")
+    assert enc.contains("H:Content-Type:text/html; charset=utf-8\n")
+    assert enc.ends_with("\n\n")
+}
+
+test "static paths return asset actions with cache headers" {
+    let paths: [str; 5] = ["/styles.css", "/favicon.ico", "/robots.txt", "/blood-dom.js", "/app.wasm"]
+    for i in 0..paths.len() {
+        let p = paths[i]
+        let req = t_req("GET", "https://handicap.example${p}", "handicap.example", p, "", "handicap.example", false)
+        let enc = hcp_worker.handle_start(req).encode()
+        assert enc.starts_with("ASSET 1 0\n")
+        assert enc.contains("H:Cache-Control:public, max-age=60, must-revalidate\n")
+        assert enc.contains("H:CDN-Cache-Control:public, max-age=3600, stale-while-revalidate=86400\n")
+        assert enc.contains("H:X-Content-Type-Options:nosniff\n")
+        assert enc.contains("H:Referrer-Policy:strict-origin-when-cross-origin\n")
+        assert enc.contains("H:Cross-Origin-Opener-Policy:same-origin\n")
+        assert enc.contains("H:Content-Security-Policy:")
+    }
+}
+
+test "unknown path returns 404 with the shared layout and no-store" {
+    let req = t_req("GET", "https://handicap.example/nope", "handicap.example", "/nope", "", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("REPLY 404\n")
+    assert enc.contains("H:Content-Type:text/html; charset=utf-8\n")
+    assert enc.contains("H:Cache-Control:no-store\n")
+    assert enc.contains("H:Content-Security-Policy:")
+    assert enc.contains("<header class=\"site-header\">")
+    assert enc.contains("Página no encontrada")
+    assert enc.contains("<html lang=\"es\">")
+}
+
+test "GET /?q=Gomez starts a Vista surname search" {
+    let req = t_req("GET", "https://handicap.example/?q=Gomez", "handicap.example", "/", "q=Gomez", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("FETCH 1 0 POST ${VISTA_URL}\n")
+    assert enc.contains("H:Content-Type:application/x-www-form-urlencoded\n")
+    assert enc.ends_with("\n\nTxtApellido=Gomez")
+}
+
+test "GET /?q=100627 starts a Vista matricula search" {
+    let req = t_req("GET", "https://handicap.example/?q=100627", "handicap.example", "/", "q=100627", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("FETCH 1 0 POST ${VISTA_URL}\n")
+    assert enc.contains("H:Content-Type:application/x-www-form-urlencoded\n")
+    assert enc.ends_with("\n\nTxtNroMatricula=100627")
+}
+
+test "GET /?q=ab is too short for a safe search" {
+    let req = t_req("GET", "https://handicap.example/?q=ab", "handicap.example", "/", "q=ab", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("REPLY 200\n")
+    assert enc.contains("Elija un jugador para consultar sus últimas 20 tarjetas.")
+}
+
+test "GET /api/find-players?searchString=Gomez starts a search" {
+    let req = t_req("GET", "https://handicap.example/api/find-players?searchString=Gomez", "handicap.example", "/api/find-players", "searchString=Gomez", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("FETCH 1 0 POST ${VISTA_URL}\n")
+    assert enc.contains("H:Content-Type:application/x-www-form-urlencoded\n")
+    assert enc.ends_with("\n\nTxtApellido=Gomez")
+}
+
+test "GET /api/find-players?searchString=ab replies with an empty JSON array" {
+    let req = t_req("GET", "https://handicap.example/api/find-players?searchString=ab", "handicap.example", "/api/find-players", "searchString=ab", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("REPLY 200\n")
+    assert enc.contains("H:Content-Type:application/json; charset=utf-8\n")
+    assert enc.contains("H:Cache-Control:public, max-age=3600\n")
+    assert enc.ends_with("\n\n[]")
+}
+
+test "GET /tarjetas/100627 starts the AAG fetch" {
+    let req = t_req("GET", "https://handicap.example/tarjetas/100627", "handicap.example", "/tarjetas/100627", "", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("FETCH 1 3600 GET ${AAG_URL}100627\n")
+    assert enc.contains("H:Accept:application/json\n")
+    assert enc.ends_with("\n\n")
+}
+
+test "empty query strings redirect to the canonical path" {
+    let req = t_req("GET", "https://handicap.example/tarjetas/100627?", "handicap.example", "/tarjetas/100627", "", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc == "REDIRECT 301 /tarjetas/100627\n\n"
+
+    let req_home = t_req("GET", "https://handicap.example/?", "handicap.example", "/", "", "handicap.example", false)
+    let enc_home = hcp_worker.handle_start(req_home).encode()
+    assert enc_home == "REDIRECT 301 /\n\n"
+}
+
+test "non-empty query strings still fetch" {
+    let req = t_req("GET", "https://handicap.example/tarjetas/100627?todas=1", "handicap.example", "/tarjetas/100627", "todas=1", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("FETCH 1 3600 GET ${AAG_URL}100627\n")
+}
+
+test "GET /tarjetas/abc replies 404 with the not-found message" {
+    let req = t_req("GET", "https://handicap.example/tarjetas/abc", "handicap.example", "/tarjetas/abc", "", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("REPLY 404\n")
+    assert enc.contains("H:Cache-Control:no-store\n")
+    assert enc.contains("No se encontró ningún jugador con la matrícula abc")
+}
+
+test "POST / replies 404" {
+    let req = t_req("POST", "https://handicap.example/", "handicap.example", "/", "", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("REPLY 404\n")
+    assert enc.contains("Página no encontrada")
+}
+
+test "API resume renders player JSON and no-store on search failure" {
+    let req = t_req("GET", "https://handicap.example/api/find-players?searchString=Gomez", "handicap.example", "/api/find-players", "searchString=Gomez", "handicap.example", false)
+    let cards: Vec<hcp_model.Tarjeta> = []
+    let conn = hcp_worker.HttpConn { req: req, last: "", stage: 0u8, search: "Gomez", api: true, matricula: "", todas: false, cards: cards }
+    let vista = std.bytes.of_str(VISTA_MIN)
+    let enc = hcp_worker.handle_resume(mut conn, 1u32, 200u32, vista.view_of()).encode()
+    assert enc.starts_with("REPLY 200\n")
+    assert enc.contains("H:Content-Type:application/json; charset=utf-8\n")
+    assert enc.contains("H:Cache-Control:public, max-age=3600\n")
+    assert enc.ends_with("[{\"matricula\":100627,\"fullName\":\"gomez, roberto juan\",\"handicapIndex\":27.1,\"clubName\":\"golf club jose jurado\"}]")
+
+    let req2 = t_req("GET", "https://handicap.example/api/find-players?searchString=Gomez", "handicap.example", "/api/find-players", "searchString=Gomez", "handicap.example", false)
+    let cards2: Vec<hcp_model.Tarjeta> = []
+    let conn2 = hcp_worker.HttpConn { req: req2, last: "", stage: 0u8, search: "Gomez", api: true, matricula: "", todas: false, cards: cards2 }
+    let enc2 = hcp_worker.handle_resume(mut conn2, 1u32, 500u32, vista.view_of()).encode()
+    assert enc2.starts_with("REPLY 200\n")
+    assert enc2.contains("H:Cache-Control:no-store\n")
+    assert enc2.ends_with("\n\n[]")
+}
+
+test "unknown resume stage replies 500 plain text" {
+    let req = t_req("GET", "https://handicap.example/", "handicap.example", "/", "", "handicap.example", false)
+    let cards: Vec<hcp_model.Tarjeta> = []
+    let conn = hcp_worker.HttpConn { req: req, last: "", stage: 9u8, search: "", api: false, matricula: "", todas: false, cards: cards }
+    let empty: [u8; 1] = [0u8]
+    let enc = hcp_worker.handle_resume(mut conn, 1u32, 200u32, empty).encode()
+    assert enc.starts_with("REPLY 500\n")
+    assert enc.contains("H:Content-Type:text/plain; charset=utf-8\n")
+    assert enc.contains("H:Cache-Control:no-store\n")
+    assert enc.ends_with("Internal Server Error\n")
+}
+
+test "cards flow through the http exports ends in a 200 cards page" {
+    let raw = t_raw("GET", "https://handicap.example/tarjetas/100627", "handicap.example", "/tarjetas/100627", "", "handicap.example", false)
+    let req_bytes = std.bytes.of_str(raw)
+    let empty: [u8; 1] = [0u8]
+    let scratch: [u8; 131072] = [0u8; 131072]
+    let h = hcp_worker.bw_http_start(req_bytes.view_of())
+    let n0 = hcp_worker.bw_http_resume(h, 0u32, 0u32, empty, mut scratch)
+    let s0 = std.text.from_utf8_lossy(scratch[0u64..n0.to_u64()])
+    assert s0.starts_with("FETCH 1 3600 GET ${AAG_URL}100627\n")
+
+    let aag = std.bytes.of_str(AAG_MIN)
+    let n1 = hcp_worker.bw_http_resume(h, 1u32, 200u32, aag.view_of(), mut scratch)
+    let s1 = std.text.from_utf8_lossy(scratch[0u64..n1.to_u64()])
+    assert s1.starts_with("FETCH 2 0 POST ${VISTA_URL}\n")
+    assert s1.contains("H:Content-Type:application/x-www-form-urlencoded\n")
+    assert s1.ends_with("\n\nTxtNroMatricula=100627")
+
+    let vista = std.bytes.of_str(VISTA_MIN)
+    let n2 = hcp_worker.bw_http_resume(h, 2u32, 200u32, vista.view_of(), mut scratch)
+    let s2 = std.text.from_utf8_lossy(scratch[0u64..n2.to_u64()])
+    assert s2.starts_with("REPLY 200\n")
+    assert s2.contains("H:Content-Type:text/html; charset=utf-8\n")
+    assert s2.contains("H:CDN-Cache-Control:public, max-age=3600, stale-while-revalidate=3600\n")
+    assert s2.contains("Matrícula 100627.")
+    assert s2.contains("Hándicap Index: 27.1 (hasta el 24 de diciembre)")
+    assert s2.contains("gomez, roberto juan")
+    assert s2.contains("row-best")
+    assert s2.contains("Ver históricas")
+    assert s2.contains("class=\"legend-item\"")
+    assert s2.contains("class=\"date\"")
+    assert s2.contains("class=\"club-name\"")
+    assert s2.contains("class=\"card-extra\"")
+    assert s2.contains("Calif. 68.9 · Slope 127")
+    assert s2.contains("class=\"num score\"")
+    assert s2.contains("class=\"num col-extra\"")
+    assert s2.contains("class=\"num dif\"")
+    assert s2.contains("<th class=\"num\">Score (ajustado)</th>")
+    assert s2.contains(">Diferencial Ajustado</th>")
+    assert !s2.contains("th-score")
+    assert !s2.contains("th-full")
+    assert !s2.contains("th-short")
+    assert hcp_worker.bw_http_close(h) == 1u32
+}

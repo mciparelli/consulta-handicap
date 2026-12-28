@@ -1,0 +1,10 @@
+/// Pure-Blood Cloudflare Worker for consulta de handicap.
+Package {
+    name: "hcp_worker"
+    src: "."
+    entry: "hcp_worker.root"
+    deps: [Dep { name: "web", caps: [] }, Dep { name: "hcp_shared", caps: [] }, Dep { name: "hcp_app", caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_http_*"] }
+}

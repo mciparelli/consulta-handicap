@@ -1,0 +1,313 @@
+/// Formatting and query helpers shared by the site's pages.
+/// Pure core (`caps: []`): no host access, no FFI.
+namespace hcp_util
+
+const DAY_MS: u64 = 86_400_000u64
+const FOUR_AM_MS: u64 = 14_400_000u64
+
+priv fn is_digit_byte(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+/// Parses `YYYY-MM-DD` into `(year, month, day)` with basic calendar checks.
+priv fn parse_ymd(s: str) -> Option<(u64, u64, u64)> {
+    if s.len() != 10u64 { return .None }
+    if s.byte(4u64) != '-' || s.byte(7u64) != '-' { return .None }
+    for i in 0..10u64 {
+        if i == 4u64 || i == 7u64 { continue }
+        if !is_digit_byte(s.byte(i)) { return .None }
+    }
+    let year = digits_value(s, 0u64, 4u64)
+    let month = digits_value(s, 5u64, 7u64)
+    let day = digits_value(s, 8u64, 10u64)
+    if month < 1u64 || month > 12u64 || day < 1u64 || day > 31u64 { return .None }
+    .Some((year, month, day))
+}
+
+priv fn digits_value(s: str, from: u64, to: u64) -> u64 {
+    let v: u64 = 0
+    let i = from
+    while i < to {
+        v = v * 10u64 + (s.byte(i) - 48u8).to_u64()
+        i += 1
+    }
+    v
+}
+
+/// Rounds to one decimal and always keeps the decimal point.
+pub fn fmt_one_decimal(x: f64) -> str {
+    std.text.fmt_f64_fixed(x, 1u64)
+}
+
+/// Rounds to one decimal and drops a trailing `.0`.
+pub fn fmt_trim(x: f64) -> str {
+    let s = std.text.fmt_f64_fixed(x, 1u64)
+    if s.ends_with(".0") {
+        let cut: u64 = s.len() - 2u64
+        let out: str = s[0u64..cut].clone()
+        return out
+    }
+    s
+}
+
+/// Formats a signed 64-bit integer.
+pub fn fmt_int(n: i64) -> str {
+    let out: str = ""
+    out.push_i64(n)
+    out
+}
+
+/// `"2026-01-03"` -> `"3/1/2026"`; `""` when malformed.
+pub fn fmt_date_dmy(ymd: str) -> str {
+    let .Some(parts) = parse_ymd(ymd) else { return "" }
+    let year = parts.0
+    let month = parts.1
+    let day = parts.2
+    let out: str = ""
+    out.push_u64(day)
+    out.push("/")
+    out.push_u64(month)
+    out.push("/")
+    out.push_u64(year)
+    out
+}
+
+/// `"2026-12-24"` -> `"24 de diciembre"`; `""` when malformed.
+pub fn fmt_date_es(ymd: str) -> str {
+    let .Some(parts) = parse_ymd(ymd) else { return "" }
+    let month = parts.1
+    let day = parts.2
+    let name = if month == 1u64 {
+        "enero"
+    } else if month == 2u64 {
+        "febrero"
+    } else if month == 3u64 {
+        "marzo"
+    } else if month == 4u64 {
+        "abril"
+    } else if month == 5u64 {
+        "mayo"
+    } else if month == 6u64 {
+        "junio"
+    } else if month == 7u64 {
+        "julio"
+    } else if month == 8u64 {
+        "agosto"
+    } else if month == 9u64 {
+        "septiembre"
+    } else if month == 10u64 {
+        "octubre"
+    } else if month == 11u64 {
+        "noviembre"
+    } else {
+        "diciembre"
+    }
+    let out: str = ""
+    out.push_u64(day)
+    out.push(" de ")
+    out.push(name)
+    out
+}
+
+/// Seconds from `now_ms` until the next Thursday 04:00 UTC strictly after it.
+pub fn seconds_to_next_thursday(now_ms: u64) -> u64 {
+    if now_ms == 0u64 { return 3600u64 }
+    let day = now_ms / DAY_MS
+    let tod = now_ms % DAY_MS
+    let weekday = day % 7u64
+    let add_days: u64 = if weekday == 0u64 {
+        if tod < FOUR_AM_MS { 0u64 } else { 7u64 }
+    } else {
+        7u64 - weekday
+    }
+    let target = (day + add_days) * DAY_MS + FOUR_AM_MS
+    (target - now_ms) / 1000u64
+}
+
+priv fn hex_upper(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 55u8 + v }
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    .None
+}
+
+priv fn hex_byte(a: u8, b: u8) -> Option<u8> {
+    let hi = hex_val(a)
+    let lo = hex_val(b)
+    if hi is .Some(h) {
+        if lo is .Some(l) { return .Some(h * 16u8 + l) }
+    }
+    .None
+}
+
+/// Percent-encodes every byte except unreserved characters; space becomes `+`.
+pub fn form_encode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        let keep = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+            || (b >= 48u8 && b <= 57u8) || b == '-' || b == '.' || b == '_' || b == '~'
+        if keep {
+            out.push_byte(b)
+        } else if b == ' ' {
+            out.push_byte('+')
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_upper(b / 16u8))
+            out.push_byte(hex_upper(b % 16u8))
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn push_form_byte(mut out: std.bytes.Bytes, b: u8) {
+    let keep = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        || (b >= 48u8 && b <= 57u8) || b == '-' || b == '.' || b == '_' || b == '~'
+    if keep {
+        out.push_byte(b)
+    } else if b == ' ' {
+        out.push_byte('+')
+    } else {
+        out.push_byte('%')
+        out.push_byte(hex_upper(b / 16u8))
+        out.push_byte(hex_upper(b % 16u8))
+    }
+}
+
+/// Decodes one UTF-8 code point at `i`; `.None` when the bytes there are not valid UTF-8.
+priv fn utf8_at(s: str, i: u64) -> Option<(u32, u64)> {
+    let n = s.len()
+    let b0 = s.byte(i)
+    if b0 < 0x80u8 { return .Some((b0.to_u32(), 1u64)) }
+    let need: u64 = if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
+        1u64
+    } else if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
+        2u64
+    } else if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
+        3u64
+    } else {
+        return .None
+    }
+    if i + need >= n { return .None }
+    let b1 = s.byte(i + 1u64)
+    if b1 < 0x80u8 || b1 > 0xBFu8 { return .None }
+    if need == 1u64 {
+        let cp = ((b0 & 0x1Fu8).to_u32() << 6u32) | (b1 & 0x3Fu8).to_u32()
+        return .Some((cp, 2u64))
+    }
+    let b2 = s.byte(i + 2u64)
+    if b2 < 0x80u8 || b2 > 0xBFu8 { return .None }
+    if need == 2u64 {
+        if b0 == 0xE0u8 && b1 < 0xA0u8 { return .None }
+        if b0 == 0xEDu8 && b1 > 0x9Fu8 { return .None }
+        let cp = ((b0 & 0x0Fu8).to_u32() << 12u32)
+            | ((b1 & 0x3Fu8).to_u32() << 6u32)
+            | (b2 & 0x3Fu8).to_u32()
+        return .Some((cp, 3u64))
+    }
+    let b3 = s.byte(i + 3u64)
+    if b3 < 0x80u8 || b3 > 0xBFu8 { return .None }
+    if b0 == 0xF0u8 && b1 < 0x90u8 { return .None }
+    if b0 == 0xF4u8 && b1 > 0x8Fu8 { return .None }
+    let cp = ((b0 & 0x07u8).to_u32() << 18u32)
+        | ((b1 & 0x3Fu8).to_u32() << 12u32)
+        | ((b2 & 0x3Fu8).to_u32() << 6u32)
+        | (b3 & 0x3Fu8).to_u32()
+    .Some((cp, 4u64))
+}
+
+/// Percent-encodes `s` as ISO-8859-1 for Vista's form body (it decodes the body as ISO-8859-1).
+/// ASCII is encoded like `form_encode`; code points 0x80-0xFF become that single Latin-1 byte;
+/// code points above 0xFF and malformed UTF-8 bytes are dropped.
+pub fn form_encode_latin1(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let decoded = utf8_at(s, i)
+        if decoded is .Some(d) {
+            let cp = d.0
+            let step = d.1
+            if cp <= 0xFFu32 {
+                push_form_byte(mut out, cp.to_u8())
+            }
+            i += step
+        } else {
+            // Malformed UTF-8: drop the offending byte and resync on the next one.
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn percent_decode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == '+' {
+            out.push_byte(' ')
+            i += 1u64
+        } else if b == '%' && i + 2u64 < n && hex_byte(s.byte(i + 1u64), s.byte(i + 2u64)) is .Some(v) {
+            out.push_byte(v)
+            i += 3u64
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// First value of `name` in a query string, percent-decoded; `""` when absent.
+pub fn query_param(query: str, name: str) -> str {
+    let n = query.len()
+    let pos: u64 = 0
+    while pos <= n {
+        let amp = std.text.find_sub_in(query, pos, n, "&")
+        let seg_end = if amp is .Some(a) { a } else { n }
+        let eq = std.text.find_sub_in(query, pos, seg_end, "=")
+        let key_end = if eq is .Some(e) { e } else { seg_end }
+        let key_raw: str = query[pos..key_end]
+        let key = percent_decode(key_raw)
+        if key == name {
+            if eq is .Some(e) {
+                let val_raw: str = query[(e + 1u64)..seg_end]
+                return percent_decode(val_raw)
+            }
+            return ""
+        }
+        if amp is .Some(a) {
+            pos = a + 1u64
+        } else {
+            break
+        }
+    }
+    ""
+}
+
+/// Non-empty and only ASCII digits.
+pub fn is_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    let n = s.len()
+    for i in 0..n {
+        if !is_digit_byte(s.byte(i)) { return false }
+    }
+    true
+}
+
+/// 3 to 60 bytes with no control byte and none of `< > " ' \`.
+pub fn is_safe_search(s: str) -> bool {
+    let n = s.len()
+    if n < 3u64 || n > 60u64 { return false }
+    for i in 0..n {
+        let b = s.byte(i)
+        if b < 0x20u8 || b == 0x7Fu8 { return false }
+        if b == 60u8 || b == 62u8 || b == 34u8 || b == 39u8 || b == 92u8 { return false }
+    }
+    true
+}

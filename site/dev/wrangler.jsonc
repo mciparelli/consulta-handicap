@@ -1,0 +1,11 @@
+{
+  "name": "consulta-handicap-dev",
+  "main": "../dist/worker/index.js",
+  // Newest date the locally installed workerd supports (production uses a later one).
+  "compatibility_date": "2026-07-21",
+  "assets": {
+    "directory": "../dist/assets",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+  },
+}

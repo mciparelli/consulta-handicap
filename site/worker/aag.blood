@@ -1,0 +1,110 @@
+/// AAG JSON parser: turns the tarjetas JSON array into `hcp_model.Tarjeta` values.
+/// Pure core (`caps: []`): no host access, no FFI.
+namespace hcp_aag
+
+/// Reads an integer field, falling back to rounding a numeric value.
+priv fn as_int(v: view std.json.Value) -> Option<i64> {
+    if v.as_i64() is .Some(n) { return .Some(n) }
+    if v.as_f64() is .Some(x) {
+        if std.f64.is_finite(x) { return .Some(std.f64.round(x).to_i64()) }
+    }
+    .None
+}
+
+/// Returns the leading `YYYY-MM-DD` prefix when `s` starts with a date.
+priv fn date_prefix(s: view str) -> Option<str> {
+    if s.len() < 10u64 { return .None }
+    for i in 0..10u64 {
+        let b = s.byte(i)
+        if i == 4u64 || i == 7u64 {
+            if b != '-' { return .None }
+        } else {
+            if b < 48u8 || b > 57u8 { return .None }
+        }
+    }
+    let out: str = s[0u64..10u64].clone()
+    .Some(out)
+}
+
+priv fn parse_club(s: str) -> (str, str) {
+    let sep = std.text.find_sub_in(s, 0u64, s.len(), " - ")
+    if sep is .Some(at) {
+        let id_part: str = s[0u64..at]
+        let name_part: str = s[(at + 3u64)..s.len()]
+        let club_id = id_part.trim()
+        let club_name = std.text.lower(name_part.trim())
+        (club_id, club_name)
+    } else {
+        let whole = s.trim()
+        (whole, "")
+    }
+}
+
+priv fn parse_card(el: view std.json.Value, id: u64) -> Option<hcp_model.Tarjeta> {
+    let .Some(ft_v) = el.get_view("FechaTorneo") else { return .None }
+    let .Some(ft_s) = ft_v.as_str_view() else { return .None }
+    let .Some(fc_v) = el.get_view("FechaCarga") else { return .None }
+    let .Some(fc_s) = fc_v.as_str_view() else { return .None }
+    let .Some(date) = date_prefix(ft_s) else { return .None }
+    let .Some(carga_date) = date_prefix(fc_s) else { return .None }
+
+    let .Some(club_v) = el.get_view("NombreClub") else { return .None }
+    let .Some(club_s) = club_v.as_str_view() else { return .None }
+    let club_raw: str = club_s.to_owned()
+    let (club_id, club_name) = parse_club(club_raw)
+
+    let .Some(dif_v) = el.get_view("Diferencial") else { return .None }
+    let .Some(diferencial) = dif_v.as_f64() else { return .None }
+    let .Some(cr_v) = el.get_view("CourseRating") else { return .None }
+    let .Some(course_rating) = cr_v.as_f64() else { return .None }
+
+    let .Some(score_v) = el.get_view("Score") else { return .None }
+    let .Some(score) = as_int(score_v) else { return .None }
+    let .Some(adj_v) = el.get_view("ScoreAjustado") else { return .None }
+    let .Some(adjusted_score) = as_int(adj_v) else { return .None }
+    let .Some(slope_v) = el.get_view("SlopeRating") else { return .None }
+    let .Some(slope_rating) = as_int(slope_v) else { return .None }
+    let .Some(pcc_v) = el.get_view("PCC") else { return .None }
+    let .Some(pcc) = as_int(pcc_v) else { return .None }
+
+    let .Some(tipo_v) = el.get_view("TipoTarjeta") else { return .None }
+    let .Some(tipo_s) = tipo_v.as_str_view() else { return .None }
+    let is_9_holes = tipo_s == "9"
+
+    let .Some(proc_v) = el.get_view("Procesado") else { return .None }
+    let .Some(processed) = proc_v.as_bool() else { return .None }
+
+    .Some(hcp_model.Tarjeta {
+        id: id,
+        date: date,
+        carga_date: carga_date,
+        club_id: club_id,
+        club_name: club_name,
+        diferencial: diferencial,
+        score: score,
+        pcc: pcc,
+        adjusted_score: adjusted_score,
+        course_rating: course_rating,
+        slope_rating: slope_rating,
+        is_9_holes: is_9_holes,
+        processed: processed,
+        selected: false,
+        historica: false,
+    })
+}
+
+/// Parses a JSON array of AAG score cards; `.None` when the bytes are not a JSON array.
+pub fn parse_tarjetas(body: [u8]) -> Option<Vec<hcp_model.Tarjeta>> {
+    let root = std.json.Value.parse_bytes(body) catch { std.json.Bad { .. } => return .None }
+    if !root.is_array() { return .None }
+    let n = root.len()
+    let out: Vec<hcp_model.Tarjeta> = Vec.with_capacity(n)
+    for i in 0..n {
+        let .Some(el) = root.at_view(i) else { continue }
+        match parse_card(el, i) {
+            .Some(card) => out.push(move card),
+            .None => {}
+        }
+    }
+    .Some(move out)
+}

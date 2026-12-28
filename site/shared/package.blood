@@ -1,0 +1,8 @@
+/// Formatting and query helpers shared by the worker pages and the browser island.
+/// Pure core (`caps: []`): no host access, no FFI.
+Package {
+    name: "hcp_shared"
+    src: "."
+    caps: []
+    test_caps: []
+}

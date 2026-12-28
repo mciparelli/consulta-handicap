@@ -1,0 +1,54 @@
+/// JSON rendering for the players API.
+/// Pure core (`caps: []`): no host access, no FFI.
+namespace hcp_api
+
+priv fn hex_lower(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 87u8 + v }
+}
+
+priv fn push_json_string(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b < 0x20u8 {
+            out.push_str("\\u00")
+            out.push_byte(hex_lower((b >> 4u8) & 15u8))
+            out.push_byte(hex_lower(b & 15u8))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+}
+
+/// Encodes the player list as the API's JSON array, preserving input order.
+pub fn players_json(players: [hcp_model.Player]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for i in 0..players.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let p = players[i]
+        out.push_str("{\"matricula\":")
+        out.push_str("${p.matricula}")
+        out.push_str(",\"fullName\":")
+        push_json_string(mut out, p.full_name)
+        out.push_str(",\"handicapIndex\":")
+        out.push_str(hcp_util.fmt_trim(p.handicap_index))
+        out.push_str(",\"clubName\":")
+        push_json_string(mut out, p.club_name)
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+    std.text.from_utf8_lossy(out.view_of())
+}

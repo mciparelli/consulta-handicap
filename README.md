@@ -1,3 +1,5 @@
+> **Note:** The live site is now built from [`site/`](site/README.md) with Blood and thermite.js, and deployed to Cloudflare Workers. The Elysia/JSX implementation described below is kept for reference and is no longer deployed.
+
 # Consulta de Handicap
 
 A golf handicap lookup application built with Elysia and JSX server-side rendering, deployed to Cloudflare Workers.

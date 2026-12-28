@@ -1,0 +1,431 @@
+namespace hcp_app_tests
+
+const TWO_PLAYERS: str = r#"[{"matricula":100627,"fullName":"gómez , roberto \"juan\"","handicapIndex":27.1,"clubName":"golf club jose jurado"},{"matricula":200,"fullName":"Pérez, José","handicapIndex":54,"clubName":"club del sur"}]"#
+
+priv fn payload_of(c: web.HostCmd) -> str {
+    std.text.from_utf8_lossy(c.payload.view_of())
+}
+
+priv fn started_fetch(draft: str) -> hcp_app.State {
+    let s = hcp_app.init_state("")
+    let c0 = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.on(mut s, .Draft, web.Event.text(web.EVENT_INPUT, draft), mut c0)
+    let id = s.debounce
+    let c1 = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.notify(mut s, web.HostEvent.Timeout(id), mut c1)
+    s
+}
+
+priv fn with_players() -> hcp_app.State {
+    let s = started_fetch("Gom")
+    let id = s.fetch_id
+    let c = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.notify(mut s, web.HostEvent.FetchOk(id, web.FetchReply { status: 200u32, body: TWO_PLAYERS }), mut c)
+    s
+}
+
+priv fn html_of(s: hcp_app.State) -> str {
+    let v = web.View.new<hcp_app.Msg>()
+    hcp_app.draw(s, mut v)
+    v.render_html(.Static)
+}
+
+test "init_state keeps the initial query and starts empty" {
+    let s = hcp_app.init_state("Gomez")
+    assert s.draft == "Gomez"
+    assert s.players.is_empty()
+    assert !s.open
+    assert !s.fetching
+    assert s.selected == -1i64
+    assert s.debounce == 0u32
+    assert s.hide == 0u32
+    assert s.fetch_id == 0u32
+    assert s.seq == 0u32
+}
+
+test "Draft debounces 3 to 60 byte queries and clears short ones" {
+    let s = hcp_app.init_state("")
+    let cmds = web.Cmds.new<hcp_app.Msg>()
+    let dirty = hcp_app.on(mut s, .Draft, web.Event.text(web.EVENT_INPUT, "Gomez"), mut cmds)
+    assert dirty
+    assert s.draft == "Gomez"
+    assert s.selected == -1i64
+    assert s.seq == 1u32
+    assert s.debounce == 1u32
+    assert cmds.host.len() == 1u64
+    assert cmds.host[0].kind == web.CMD_TIMEOUT
+    assert cmds.host[0].req_id == s.debounce
+    assert payload_of(cmds.host[0]) == "250"
+
+    // Whitespace counts after trimming.
+    let s_trim = hcp_app.init_state("")
+    let c_trim = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.on(mut s_trim, .Draft, web.Event.text(web.EVENT_INPUT, "  Go  "), mut c_trim)
+    assert c_trim.host.is_empty()
+    assert s_trim.debounce == 0u32
+
+    let s_short = hcp_app.init_state("")
+    let c_short = web.Cmds.new<hcp_app.Msg>()
+    let d_short = hcp_app.on(mut s_short, .Draft, web.Event.text(web.EVENT_INPUT, "Go"), mut c_short)
+    assert d_short
+    assert s_short.draft == "Go"
+    assert !s_short.open
+    assert s_short.players.is_empty()
+    assert c_short.host.is_empty()
+
+    // Clearing the query while a fetch is running aborts it.
+    let s_live = started_fetch("Gom")
+    let old_id = s_live.fetch_id
+    assert s_live.fetching
+    let c_live = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.on(mut s_live, .Draft, web.Event.text(web.EVENT_INPUT, "Go"), mut c_live)
+    assert !s_live.fetching
+    assert s_live.fetch_id == 0u32
+    assert c_live.host.len() == 1u64
+    assert c_live.host[0].kind == web.CMD_FETCH_ABORT
+    assert c_live.host[0].req_id == old_id
+}
+
+test "debounce timeout fetches the form-encoded API URL" {
+    let s = hcp_app.init_state("")
+    let c0 = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.on(mut s, .Draft, web.Event.text(web.EVENT_INPUT, "Gom"), mut c0)
+    let debounce = s.debounce
+    let cmds = web.Cmds.new<hcp_app.Msg>()
+    let dirty = hcp_app.notify(mut s, web.HostEvent.Timeout(debounce), mut cmds)
+    assert dirty
+    assert s.fetching
+    assert s.seq == 2u32
+    assert s.fetch_id == 2u32
+    assert s.fetch_id != debounce
+    assert cmds.host.len() == 1u64
+    assert cmds.host[0].kind == web.CMD_FETCH_EX
+    assert cmds.host[0].req_id == s.fetch_id
+    assert payload_of(cmds.host[0]) == "GET\n/api/find-players?searchString=Gom\n\n"
+
+    // A new debounce timeout aborts the old fetch and starts a new one with its own id.
+    let c1 = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.on(mut s, .Draft, web.Event.text(web.EVENT_INPUT, "Gom z"), mut c1)
+    let debounce2 = s.debounce
+    let c2 = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.notify(mut s, web.HostEvent.Timeout(debounce2), mut c2)
+    assert c2.host.len() == 2u64
+    assert c2.host[0].kind == web.CMD_FETCH_ABORT
+    assert payload_of(c2.host[1]) == "GET\n/api/find-players?searchString=Gom+z\n\n"
+}
+
+test "FetchOk fills players, opens the list and clears fetching" {
+    let s = with_players()
+    assert !s.fetching
+    assert s.open
+    assert s.selected == -1i64
+    assert s.players.len() == 2u64
+    assert s.players[0].matricula == 100627u64
+    assert s.players[0].full_name == "gómez , roberto \"juan\""
+    assert s.players[0].handicap == 27.1
+    assert s.players[1].matricula == 200u64
+    assert s.players[1].full_name == "Pérez, José"
+    assert s.players[1].handicap == 54.0
+
+    // Non-200 replies clear and close.
+    let s_bad = started_fetch("Gom")
+    let id = s_bad.fetch_id
+    let c = web.Cmds.new<hcp_app.Msg>()
+    let dirty = hcp_app.notify(mut s_bad, web.HostEvent.FetchOk(id, web.FetchReply { status: 500u32, body: "oops" }), mut c)
+    assert dirty
+    assert !s_bad.fetching
+    assert !s_bad.open
+    assert s_bad.players.is_empty()
+
+    // FetchErr closes and stops the spinner.
+    let s_err = started_fetch("Gom")
+    let err_id = s_err.fetch_id
+    let c_err = web.Cmds.new<hcp_app.Msg>()
+    let d_err = hcp_app.notify(mut s_err, web.HostEvent.FetchErr(err_id, "offline"), mut c_err)
+    assert d_err
+    assert !s_err.fetching
+    assert !s_err.open
+}
+
+test "stale replies and timers change nothing" {
+    let s = with_players()
+    let c = web.Cmds.new<hcp_app.Msg>()
+    let stale_ok = hcp_app.notify(mut s, web.HostEvent.FetchOk(s.fetch_id + 1u32, web.FetchReply { status: 200u32, body: "[]" }), mut c)
+    assert !stale_ok
+    assert s.players.len() == 2u64
+    assert s.open
+
+    let c_err = web.Cmds.new<hcp_app.Msg>()
+    let stale_err = hcp_app.notify(mut s, web.HostEvent.FetchErr(s.fetch_id + 7u32, "offline"), mut c_err)
+    assert !stale_err
+    assert s.players.len() == 2u64
+    assert s.open
+    assert !s.fetching
+
+    let c_t = web.Cmds.new<hcp_app.Msg>()
+    let stale_timeout = hcp_app.notify(mut s, web.HostEvent.Timeout(s.debounce + 50u32), mut c_t)
+    assert !stale_timeout
+    assert c_t.host.is_empty()
+}
+
+test "arrow keys move and clamp the highlight; escape closes" {
+    let s = with_players()
+    let c0 = web.Cmds.new<hcp_app.Msg>()
+    let d0 = hcp_app.on(mut s, .Key, web.Event.text(web.EVENT_KEYDOWN, "ArrowDown\tArrowDown\t0\t0\t0"), mut c0)
+    assert d0
+    assert c0.prevent_def
+    assert s.selected == 0i64
+    assert s.open
+
+    let c1 = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.on(mut s, .Key, web.Event.text(web.EVENT_KEYDOWN, "ArrowDown\tArrowDown\t0\t0\t0"), mut c1)
+    assert s.selected == 1i64
+    let c2 = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.on(mut s, .Key, web.Event.text(web.EVENT_KEYDOWN, "ArrowDown\tArrowDown\t0\t0\t0"), mut c2)
+    assert s.selected == 1i64
+
+    let c3 = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.on(mut s, .Key, web.Event.text(web.EVENT_KEYDOWN, "ArrowUp\tArrowUp\t0\t0\t0"), mut c3)
+    assert c3.prevent_def
+    assert s.selected == 0i64
+    let c4 = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.on(mut s, .Key, web.Event.text(web.EVENT_KEYDOWN, "ArrowUp\tArrowUp\t0\t0\t0"), mut c4)
+    assert s.selected == -1i64
+    let c5 = web.Cmds.new<hcp_app.Msg>()
+    let _ = hcp_app.on(mut s, .Key, web.Event.text(web.EVENT_KEYDOWN, "ArrowUp\tArrowUp\t0\t0\t0"), mut c5)
+    assert s.selected == -1i64
+
+    // Enter is not consumed so the form submits.
+    let c_enter = web.Cmds.new<hcp_app.Msg>()
+    let d_enter = hcp_app.on(mut s, .Key, web.Event.text(web.EVENT_KEYDOWN, "Enter\tEnter\t0\t0\t0"), mut c_enter)
+    assert !d_enter
+    assert !c_enter.prevent_def
+    assert c_enter.host.is_empty()
+
+    s.selected = 1i64
+    let c_esc = web.Cmds.new<hcp_app.Msg>()
+    let d_esc = hcp_app.on(mut s, .Key, web.Event.text(web.EVENT_KEYDOWN, "Escape\tEscape\t0\t0\t0"), mut c_esc)
+    assert d_esc
+    assert !s.open
+    assert s.selected == -1i64
+
+    // With no players, ArrowDown still prevents the default and keeps -1.
+    let s_empty = hcp_app.init_state("")
+    let c_empty = web.Cmds.new<hcp_app.Msg>()
+    let d_empty = hcp_app.on(mut s_empty, .Key, web.Event.text(web.EVENT_KEYDOWN, "ArrowDown\tArrowDown\t0\t0\t0"), mut c_empty)
+    assert d_empty
+    assert c_empty.prevent_def
+    assert s_empty.selected == -1i64
+}
+
+test "Blur queues the hide timer and its timeout closes the list" {
+    let s = with_players()
+    s.selected = 1i64
+    let cmds = web.Cmds.new<hcp_app.Msg>()
+    let dirty = hcp_app.on(mut s, .Blur, web.Event.empty(), mut cmds)
+    assert !dirty
+    assert s.hide == s.seq
+    assert s.seq == 3u32
+    assert cmds.host.len() == 1u64
+    assert cmds.host[0].kind == web.CMD_TIMEOUT
+    assert cmds.host[0].req_id == s.hide
+    assert payload_of(cmds.host[0]) == "200"
+
+    let hide_id = s.hide
+    let c2 = web.Cmds.new<hcp_app.Msg>()
+    let d2 = hcp_app.notify(mut s, web.HostEvent.Timeout(hide_id), mut c2)
+    assert d2
+    assert !s.open
+    assert s.selected == -1i64
+}
+
+test "Focus, Hover and Pick update the selection" {
+    let s = with_players()
+    s.open = false
+    let c_focus = web.Cmds.new<hcp_app.Msg>()
+    let d_focus = hcp_app.on(mut s, .Focus, web.Event.empty(), mut c_focus)
+    assert d_focus
+    assert s.open
+
+    let c_hover = web.Cmds.new<hcp_app.Msg>()
+    let d_hover = hcp_app.on(mut s, .Hover(1u64), web.Event.empty(), mut c_hover)
+    assert d_hover
+    assert s.selected == 1i64
+
+    let c_pick = web.Cmds.new<hcp_app.Msg>()
+    let d_pick = hcp_app.on(mut s, .Pick(200u64), web.Event.text(web.EVENT_CLICK, "0,0"), mut c_pick)
+    assert d_pick
+    assert !s.open
+    assert !c_pick.prevent_def
+
+    let empty = hcp_app.init_state("")
+    let c_empty = web.Cmds.new<hcp_app.Msg>()
+    let d_empty = hcp_app.on(mut empty, .Focus, web.Event.empty(), mut c_empty)
+    assert !d_empty
+    assert !empty.open
+}
+
+test "draw renders the highlighted action, results and handicap format" {
+    let s = with_players()
+    s.open = true
+    s.selected = 1i64
+    let h = html_of(s)
+    assert h.contains("action=\"/tarjetas/200\"")
+    assert !h.contains("name=\"q\"")
+    assert h.contains("class=\"chooser-result is-selected\"")
+    assert h.contains("aria-selected=\"true\"")
+    assert h.contains("href=\"/tarjetas/100627\"")
+    assert h.contains("href=\"/tarjetas/200\"")
+    assert h.contains("(27.1)")
+    assert h.contains("(54)")
+    assert !h.contains("(54.0)")
+    assert h.contains("aria-controls=\"player-results\"")
+    assert h.contains("aria-expanded=\"true\"")
+    assert !h.contains("class=\"chooser-results\" hidden")
+    assert !h.contains("<button")
+    assert !h.contains("Buscar")
+
+    let plain = with_players()
+    let h0 = html_of(plain)
+    assert h0.contains("action=\"/\"")
+    assert h0.contains("name=\"q\"")
+    assert h0.contains("value=\"Gom\"")
+    assert !h0.contains("is-selected")
+
+    let empty = hcp_app.init_state("")
+    let he = html_of(empty)
+    assert he.contains("action=\"/\"")
+    assert he.contains("name=\"q\"")
+    assert he.contains("No se encontraron jugadores con ese criterio")
+    assert he.contains("class=\"chooser-results\" hidden")
+    assert he.contains("class=\"chooser-spinner\" hidden")
+    assert he.contains("aria-hidden=\"true\"")
+}
+
+test "parse_players handles accents, quoted names and malformed entries" {
+    let json = r#"[{"matricula":100627,"fullName":"gómez , roberto \"juan\"","handicapIndex":27.1,"clubName":"x"},{"matricula":"bad"},{"matricula":54,"fullName":"Pérez, José","handicapIndex":54,"clubName":"y"},{"fullName":"No id","handicapIndex":1},{"matricula":7,"fullName":"No hcp"}]"#
+    let ps = hcp_app.parse_players(json)
+    assert ps.len() == 2u64
+    assert ps[0].matricula == 100627u64
+    assert ps[0].full_name == "gómez , roberto \"juan\""
+    assert ps[0].handicap == 27.1
+    assert ps[1].matricula == 54u64
+    assert ps[1].full_name == "Pérez, José"
+    assert ps[1].handicap == 54.0
+
+    assert hcp_app.parse_players("not json").is_empty()
+    assert hcp_app.parse_players("{}").is_empty()
+    assert hcp_app.parse_players("[]").is_empty()
+}
+
+test "parse_players decodes JSON escapes including surrogate pairs" {
+    let json = r#"[{"matricula":100627,"fullName":"Caf\u00e9\nP\u00e9rez\t\uD83D\uDE00","handicapIndex":27.1,"clubName":"c"}]"#
+    let ps = hcp_app.parse_players(json)
+    assert ps.len() == 1u64
+    assert ps[0].full_name == "Café\nPérez\t😀"
+
+    let quoted = r#"[{"matricula":7,"fullName":"a\"b\\c\/d","handicapIndex":1}]"#
+    let qp = hcp_app.parse_players(quoted)
+    assert qp.len() == 1u64
+    assert qp[0].full_name == "a\"b\\c/d"
+
+    let ctrl = r#"[{"matricula":9,"fullName":"a\b\fc","handicapIndex":1}]"#
+    let cp = hcp_app.parse_players(ctrl)
+    assert cp.len() == 1u64
+    assert cp[0].full_name.len() == 4u64
+    assert cp[0].full_name.byte(0u64) == 'a'
+    assert cp[0].full_name.byte(1u64) == 8u8
+    assert cp[0].full_name.byte(2u64) == 12u8
+    assert cp[0].full_name.byte(3u64) == 'c'
+
+    // A lone surrogate is malformed JSON.
+    assert hcp_app.parse_players(r#"[{"matricula":1,"fullName":"\uD83D","handicapIndex":1}]"#).is_empty()
+}
+
+test "parse_players reads number formats, key order and whitespace" {
+    let json = r#"[
+      {
+        "clubName" : "club x",
+        "handicapIndex" : 54 ,
+        "fullName" : "Uno",
+        "matricula" : 100627
+      },
+      { "matricula":200,"handicapIndex":-1.2,"fullName":"Dos","clubName":"c" },
+      {"matricula":300,"fullName":"Gómez","handicapIndex":27.1},
+      {"matricula":400,"fullName":"Peña, José","handicapIndex":1e1,"clubName":"c"}
+    ]"#
+    let ps = hcp_app.parse_players(json)
+    assert ps.len() == 4u64
+    assert ps[0].matricula == 100627u64
+    assert ps[0].full_name == "Uno"
+    assert ps[0].handicap == 54.0
+    assert ps[1].matricula == 200u64
+    assert ps[1].full_name == "Dos"
+    assert ps[1].handicap == -1.2
+    assert ps[2].matricula == 300u64
+    assert ps[2].full_name == "Gómez"
+    assert ps[2].handicap == 27.1
+    assert ps[3].matricula == 400u64
+    assert ps[3].full_name == "Peña, José"
+    assert ps[3].handicap == 10.0
+}
+
+test "parse_players skips unknown keys and their values" {
+    let json = r#"[{"matricula":5,"fullName":"Ana","handicapIndex":12.5,"clubName":"c","extra":{"a":[1,true,null,{"b":"x"}]},"tags":["a","b"],"flag":false,"nothing":null}]"#
+    let ps = hcp_app.parse_players(json)
+    assert ps.len() == 1u64
+    assert ps[0].matricula == 5u64
+    assert ps[0].full_name == "Ana"
+    assert ps[0].handicap == 12.5
+}
+
+test "parse_players skips entries with missing or wrong-typed fields" {
+    let json = r#"[{"matricula":1,"fullName":"No hcp"},{"matricula":2,"handicapIndex":3},{"fullName":"No id","handicapIndex":3},{"matricula":"bad","fullName":"x","handicapIndex":1},{"matricula":4,"fullName":42,"handicapIndex":1},{"matricula":5,"fullName":"y","handicapIndex":"1"},{"matricula":6,"fullName":"z","handicapIndex":null},{"matricula":-7,"fullName":"Neg","handicapIndex":1},{"matricula":8.5,"fullName":"Frac","handicapIndex":1},{"matricula":9,"fullName":"Inf","handicapIndex":1e999},{"matricula":10,"fullName":"Bien","handicapIndex":8}]"#
+    let ps = hcp_app.parse_players(json)
+    assert ps.len() == 1u64
+    assert ps[0].matricula == 10u64
+    assert ps[0].full_name == "Bien"
+    assert ps[0].handicap == 8.0
+}
+
+test "parse_players returns an empty list for malformed JSON" {
+    assert hcp_app.parse_players("").is_empty()
+    assert hcp_app.parse_players("[").is_empty()
+    assert hcp_app.parse_players(r#"[{"matricula":1,"fullName":"A","handicapIndex":2}"#).is_empty()
+    assert hcp_app.parse_players(r#"[{"matricula":1,"fullName":"A","handicapIndex":2},"#).is_empty()
+    assert hcp_app.parse_players(r#"[{"matricula":1,"fullName":"A","handicapIndex":2} {"matricula":2,"fullName":"B","handicapIndex":3}]"#).is_empty()
+    assert hcp_app.parse_players(r#"[{"matricula":1,"fullName":"unterminated,"handicapIndex":2}]"#).is_empty()
+    assert hcp_app.parse_players(r#"[{"matricula":01,"fullName":"A","handicapIndex":2}]"#).is_empty()
+    assert hcp_app.parse_players(r#"[{"matricula":1,"fullName":"A","handicapIndex":2,"clubName":"c"]"#).is_empty()
+    assert hcp_app.parse_players("[1,2,3]").is_empty()
+    assert hcp_app.parse_players("[] trailing").is_empty()
+    assert hcp_app.parse_players("[{\"matricula\":1,\"fullName\":\"A\",\"handicapIndex\":2,\"x\":").is_empty()
+
+    // Hostile nesting stops at the depth limit instead of recursing forever.
+    let deep: str = "[{\"matricula\":1,\"fullName\":\"A\",\"handicapIndex\":2,\"x\":"
+    for _ in 0..40u64 { deep.push("[") }
+    for _ in 0..40u64 { deep.push("]") }
+    deep.push("}]")
+    assert hcp_app.parse_players(deep).is_empty()
+}
+
+test "parse_players handles a 246-entry list" {
+    let json: str = "["
+    for i in 0..246u64 {
+        if i > 0u64 { json.push(",") }
+        json.push("{\"matricula\":")
+        json.push_u64(100000u64 + i)
+        json.push(",\"fullName\":\"Jugador ${i}\",\"handicapIndex\":")
+        json.push_u64(i)
+        json.push(".5,\"clubName\":\"club ${i}\"}")
+    }
+    json.push("]")
+    let ps = hcp_app.parse_players(json)
+    assert ps.len() == 246u64
+    assert ps[0].matricula == 100000u64
+    assert ps[0].full_name == "Jugador 0"
+    assert ps[0].handicap == 0.5
+    assert ps[245].matricula == 100245u64
+    assert ps[245].full_name == "Jugador 245"
+    assert ps[245].handicap == 245.5
+}

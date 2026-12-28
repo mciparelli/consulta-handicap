@@ -1,0 +1,30 @@
+/// Data model shared by the site's pure data layer.
+/// Pure core (`caps: []`): plain value types, no host access.
+namespace hcp_model
+
+/// One player as printed by the Vista handicap search.
+pub struct Player {
+    pub matricula: u64
+    pub full_name: str
+    pub handicap_index: f64
+    pub club_name: str
+}
+
+/// One handicap score card as returned by the AAG JSON endpoint.
+pub struct Tarjeta {
+    pub id: u64
+    pub date: str
+    pub carga_date: str
+    pub club_id: str
+    pub club_name: str
+    pub diferencial: f64
+    pub score: i64
+    pub pcc: i64
+    pub adjusted_score: i64
+    pub course_rating: f64
+    pub slope_rating: i64
+    pub is_9_holes: bool
+    pub processed: bool
+    pub selected: bool
+    pub historica: bool
+}

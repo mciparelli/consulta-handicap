@@ -1,0 +1,11 @@
+/// Live player search island: the browser half of the header search form.
+/// Pure core (`caps: []`): zero-import `wasm32`, no user-written JS.
+Package {
+    name: "hcp_app"
+    src: "."
+    entry: "hcp_app.root"
+    deps: [Dep { name: "web", caps: [] }, Dep { name: "hcp_shared", caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_*"] }
+}

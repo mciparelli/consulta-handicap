@@ -1,0 +1,457 @@
+/// Server-rendered HTML pages and response headers for consulta de handicap.
+/// Pure core (`caps: []`): pages are server-rendered Views; the header search form is wrapped in
+/// the `player-chooser` WASM island, which still degrades to the plain GET form without JS.
+namespace hcp_pages
+
+const PAGE_TITLE: str = "Consulta de handicap"
+const PAGE_DESC: str = "Consulta de handicap"
+const CSP: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+
+/// Security headers attached to every worker response.
+pub fn security_headers() -> Vec<web.Header> {
+    let hs: Vec<web.Header> = []
+    hs.push(web.Header.new("X-Content-Type-Options", "nosniff"))
+    hs.push(web.Header.new("Referrer-Policy", "strict-origin-when-cross-origin"))
+    hs.push(web.Header.new("Cross-Origin-Opener-Policy", "same-origin"))
+    hs.push(web.Header.new("Content-Security-Policy", CSP))
+    move hs
+}
+
+priv fn content_headers(ct: str) -> Vec<web.Header> {
+    let hs: Vec<web.Header> = []
+    hs.push(web.Header.new("Content-Type", ct))
+    hs.push(web.Header.new("X-Content-Type-Options", "nosniff"))
+    hs.push(web.Header.new("Referrer-Policy", "strict-origin-when-cross-origin"))
+    hs.push(web.Header.new("Cross-Origin-Opener-Policy", "same-origin"))
+    hs.push(web.Header.new("Content-Security-Policy", CSP))
+    move hs
+}
+
+/// HTML reply headers: content type plus the security policy.
+pub fn html_headers() -> Vec<web.Header> {
+    content_headers("text/html; charset=utf-8")
+}
+
+/// JSON reply headers: content type plus the security policy.
+pub fn json_headers() -> Vec<web.Header> {
+    content_headers("application/json; charset=utf-8")
+}
+
+/// Asset action headers: security headers plus a short browser cache window; the CDN keeps it longer.
+pub fn asset_headers() -> Vec<web.Header> {
+    let hs = security_headers()
+    hs.push(web.Header.new("Cache-Control", "public, max-age=60, must-revalidate"))
+    hs.push(web.Header.new("CDN-Cache-Control", "public, max-age=3600, stale-while-revalidate=86400"))
+    move hs
+}
+
+/// `/` cache headers: browser revalidates, CDN caches until next Thursday.
+pub fn home_headers(now_ms: u64) -> Vec<web.Header> {
+    let hs = html_headers()
+    let ttl = hcp_util.seconds_to_next_thursday(now_ms)
+    hs.push(web.Header.new("Cache-Control", "public, max-age=0, must-revalidate"))
+    hs.push(web.Header.new("CDN-Cache-Control", "public, max-age=${ttl}"))
+    move hs
+}
+
+/// Cards page cache headers: CDN caches until next Thursday and serves stale while revalidating.
+pub fn tarjetas_headers(now_ms: u64) -> Vec<web.Header> {
+    let hs = html_headers()
+    let ttl = hcp_util.seconds_to_next_thursday(now_ms)
+    hs.push(web.Header.new("Cache-Control", "public, max-age=0, must-revalidate"))
+    hs.push(web.Header.new("CDN-Cache-Control", "public, max-age=${ttl}, stale-while-revalidate=${ttl}"))
+    move hs
+}
+
+/// API cache headers: browser and CDN both cache until next Thursday.
+pub fn api_headers(now_ms: u64) -> Vec<web.Header> {
+    let hs = json_headers()
+    let ttl = hcp_util.seconds_to_next_thursday(now_ms)
+    hs.push(web.Header.new("Cache-Control", "public, max-age=${ttl}"))
+    hs.push(web.Header.new("CDN-Cache-Control", "public, max-age=${ttl}"))
+    move hs
+}
+
+/// HTML error headers: never cache.
+pub fn html_no_store() -> Vec<web.Header> {
+    let hs = html_headers()
+    hs.push(web.Header.new("Cache-Control", "no-store"))
+    move hs
+}
+
+/// JSON error headers: never cache.
+pub fn json_no_store() -> Vec<web.Header> {
+    let hs = json_headers()
+    hs.push(web.Header.new("Cache-Control", "no-store"))
+    move hs
+}
+
+priv fn page_head() -> web.Head {
+    let h = web.Head.new(PAGE_TITLE)
+    h.description = PAGE_DESC
+    h.favicon_ico("/favicon.ico")
+    h.stylesheet("/styles.css")
+    h.strict_csp = true
+    h.view_transitions = true
+    move h
+}
+
+priv fn page_head_tarjetas() -> web.Head {
+    let h = page_head()
+    h.style("@view-transition{navigation:auto;types:tarjetas}")
+    move h
+}
+
+priv fn draw_header(mut v: web.View<web.NoMsg>, query: str) {
+    v.header { v =>
+        v.class("site-header")
+        v.nav { v =>
+            v.class("site-nav")
+            v.a("/") { v =>
+                v.class("site-title")
+                v.text("Consulta de hándicap")
+            }
+            let search = if hcp_util.is_safe_search(query) { query } else { "" }
+            v.island_of<web.NoMsg, hcp_app.State, hcp_app.Msg>(
+                web.IslandSpec {
+                    name: "player-chooser",
+                    src: "/app.wasm",
+                    trigger: .Load,
+                    state: search.clone(),
+                },
+                hcp_app.init_state,
+                hcp_app.draw,
+            )
+        }
+    }
+}
+
+priv fn draw_loader(mut v: web.View<web.NoMsg>) {
+    v.div { v =>
+        v.id("tarjetas-loader")
+        v.hidden(true)
+        v.attr("role", "status")
+        v.attr("aria-live", "polite")
+        v.div { v =>
+            v.class("loader-box")
+            v.svg("0 0 24 24") { v =>
+                v.attr("class", "spinner")
+                v.attr("xmlns", "http://www.w3.org/2000/svg")
+                v.attr("fill", "none")
+                v.attr("aria-hidden", "true")
+                v.svg_circle { v =>
+                    v.attr("class", "spinner-track")
+                    v.attr("cx", "12")
+                    v.attr("cy", "12")
+                    v.attr("r", "10")
+                    v.attr("stroke", "currentColor")
+                    v.attr("stroke-width", "4")
+                }
+                v.svg_el("path") { v =>
+                    v.attr("class", "spinner-head")
+                    v.attr("fill", "currentColor")
+                    v.attr("d", "M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z")
+                }
+            }
+            v.p { v =>
+                v.class("loader-text")
+                v.text("Cargando tarjetas del jugador...")
+            }
+        }
+    }
+}
+
+priv fn render_document(v: web.View<web.NoMsg>, move head: web.Head) -> str {
+    let d = web.Document.from_view(move head, v)
+    d.lang = "es"
+    web.Document.render(d)
+}
+
+/// Home page: search form in the header, results list or intro/notice.
+pub fn render_home_page(results: Vec<hcp_model.Player>, query: str, ok: bool) -> str {
+    let v = web.View.new<web.NoMsg>()
+    draw_header(mut v, query)
+    v.main_el { v =>
+        v.class("main")
+        if query.is_empty() {
+            v.p { v =>
+                v.class("intro")
+                v.text("Elija un jugador para consultar sus últimas 20 tarjetas.")
+            }
+        } else if !ok {
+            v.p { v =>
+                v.class("notice")
+                v.text("No se pudo realizar la búsqueda. Intente más tarde.")
+            }
+        } else if results.len() == 0u64 {
+            v.p { v =>
+                v.class("notice")
+                v.text("No se encontraron jugadores con ese criterio.")
+            }
+        } else {
+            v.ul { v =>
+                v.class("results")
+                for i in 0..results.len() {
+                    let p = results[i]
+                    v.li { v =>
+                        v.a("/tarjetas/${p.matricula}") { v =>
+                            v.span { v =>
+                                v.class("result-name")
+                                v.text(p.full_name)
+                            }
+                            v.text(" ")
+                            v.span { v =>
+                                v.class("result-hcp")
+                                v.text("(${hcp_util.fmt_trim(p.handicap_index)})")
+                            }
+                            v.span { v =>
+                                v.class("result-club")
+                                v.text(p.club_name)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    draw_loader(mut v)
+    render_document(v, page_head())
+}
+
+priv fn row_class(c: hcp_model.Tarjeta) -> str {
+    let base = if !c.processed {
+        "row-next"
+    } else if c.selected {
+        "row-best"
+    } else {
+        ""
+    }
+    if c.historica {
+        if base.is_empty() { "row-old" } else { "${base} row-old" }
+    } else {
+        base
+    }
+}
+
+priv fn score_text(c: hcp_model.Tarjeta) -> str {
+    let out = hcp_util.fmt_int(c.score)
+    if c.adjusted_score != c.score {
+        out.push(" (")
+        out.push_i64(c.adjusted_score)
+        out.push(")")
+    }
+    if c.pcc > 0i64 {
+        out.push(" PCC ")
+        out.push_i64(c.pcc)
+    }
+    out
+}
+
+priv fn draw_player_bar(mut v: web.View<web.NoMsg>, ok: bool, full_name: str, club_name: str, handicap: f64, valid_until: str, matricula: str) {
+    v.div { v =>
+        v.class("cards-bar")
+        if ok {
+            v.span { v =>
+                v.class("player-name")
+                v.text("${full_name} (${club_name}).")
+            }
+        }
+        v.span { v =>
+            v.class("player-matricula")
+            v.text("Matrícula ${matricula}.")
+        }
+        if ok && !valid_until.is_empty() {
+            v.span { v =>
+                v.class("player-handicap")
+                v.text("Hándicap Index: ${hcp_util.fmt_trim(handicap)} (hasta el ${hcp_util.fmt_date_es(valid_until)})")
+            }
+        }
+    }
+}
+
+/// Player score-cards page with the eight-best highlight and historical toggle.
+pub fn render_tarjetas_page(rows: Vec<hcp_model.Tarjeta>, player: Option<hcp_model.Player>, valid_until: str, matricula: str, todas: bool) -> str {
+    let has_player = false
+    let full_name = ""
+    let club_name = ""
+    let handicap = 0.0
+    match player {
+        .Some(p) => {
+            has_player = true
+            full_name = p.full_name.clone()
+            club_name = p.club_name.clone()
+            handicap = p.handicap_index
+        }
+        .None => {}
+    }
+
+    let v = web.View.new<web.NoMsg>()
+    draw_header(mut v, "")
+    v.main_el { v =>
+        v.class("main")
+        if rows.len() == 0u64 {
+            let target = if has_player && !full_name.is_empty() {
+                full_name
+            } else {
+                "matrícula ${matricula}"
+            }
+            v.div { v =>
+                v.class("empty")
+                v.text("No se encontraron tarjetas para ${target}")
+            }
+        } else {
+            draw_player_bar(mut v, has_player, full_name, club_name, handicap, valid_until, matricula)
+
+            v.div { v =>
+                v.class("legend")
+                v.span { v =>
+                    v.class("legend-item")
+                    v.span { v => v.class("swatch swatch-best") }
+                    v.span { v => v.text("Ocho mejores") }
+                }
+                v.span { v =>
+                    v.class("legend-item")
+                    v.span { v => v.class("swatch swatch-next") }
+                    v.span { v => v.text("Ingresan el próximo jueves") }
+                }
+            }
+
+            v.div { v =>
+                v.class("table-wrap")
+                v.table { v =>
+                    v.class("cards")
+                    v.aria_label("tarjetas del jugador")
+                    v.thead { v =>
+                        v.tr { v =>
+                            v.th { v => v.text("Fecha") }
+                            v.th { v => v.text("Club") }
+                            v.th { v => v.class("num"); v.text("Score (ajustado)") }
+                            v.th { v => v.class("num col-extra"); v.text("Calificación") }
+                            v.th { v => v.class("num col-extra"); v.text("Slope") }
+                            v.th { v =>
+                                v.class("num")
+                                v.title_attr("(113 / Slope) x (Score Ajustado – Calificación - PCC)")
+                                v.text("Diferencial Ajustado")
+                            }
+                        }
+                    }
+                    v.tbody { v =>
+                        v.id("tarjetas-body")
+                        let hist_count: u64 = 0u64
+                        for i in 0..rows.len() {
+                            let c = rows[i]
+                            let cls = row_class(c)
+                            let hist_id = if c.historica { "historica-${hist_count}" } else { "" }
+                            v.tr { v =>
+                                if !cls.is_empty() { v.class(cls) }
+                                if c.historica { v.id(hist_id) }
+                                v.td { v =>
+                                    v.class("date")
+                                    v.title_attr("Cargada ${hcp_util.fmt_date_dmy(c.carga_date)}")
+                                    v.text(hcp_util.fmt_date_dmy(c.date))
+                                }
+                                v.td { v =>
+                                    v.class("club")
+                                    v.span { v =>
+                                        v.class("club-name")
+                                        v.text(c.club_name)
+                                    }
+                                    v.span { v =>
+                                        v.class("card-extra")
+                                        v.text("Calif. ${hcp_util.fmt_trim(c.course_rating)} · Slope ${hcp_util.fmt_int(c.slope_rating)}")
+                                    }
+                                }
+                                v.td { v =>
+                                    v.class("num score")
+                                    v.text(score_text(c))
+                                }
+                                v.td { v =>
+                                    v.class("num col-extra")
+                                    v.text(hcp_util.fmt_trim(c.course_rating))
+                                }
+                                v.td { v =>
+                                    v.class("num col-extra")
+                                    v.text(hcp_util.fmt_int(c.slope_rating))
+                                }
+                                v.td { v =>
+                                    v.class("num dif")
+                                    let diff = hcp_util.fmt_one_decimal(c.diferencial)
+                                    let mark = if c.is_9_holes { "*" } else { "" }
+                                    v.text("${diff}${mark}")
+                                }
+                            }
+                            if c.historica { hist_count += 1u64 }
+                        }
+                    }
+                }
+            }
+
+            v.div { v =>
+                v.class("toggle-wrap")
+                if todas {
+                    v.a("/tarjetas/${matricula}") { v =>
+                        v.class("toggle-link")
+                        v.text("Ocultar históricas")
+                    }
+                } else {
+                    v.a("/tarjetas/${matricula}?todas=1#historica-0") { v =>
+                        v.class("toggle-link")
+                        v.text("Ver históricas")
+                    }
+                }
+            }
+        }
+    }
+    draw_loader(mut v)
+    render_document(v, page_head_tarjetas())
+}
+
+/// 404 page for a matrícula that is malformed or unknown.
+pub fn render_tarjetas_not_found(matricula: str) -> str {
+    let v = web.View.new<web.NoMsg>()
+    draw_header(mut v, "")
+    v.main_el { v =>
+        v.class("main")
+        v.div { v =>
+            v.class("empty")
+            v.text("No se encontró ningún jugador con la matrícula ${matricula}")
+        }
+    }
+    draw_loader(mut v)
+    render_document(v, page_head_tarjetas())
+}
+
+/// 502 page when the cards upstream fails.
+pub fn render_tarjetas_error() -> str {
+    let v = web.View.new<web.NoMsg>()
+    draw_header(mut v, "")
+    v.main_el { v =>
+        v.class("main")
+        v.div { v =>
+            v.class("empty")
+            v.text("Hubo un error al buscar las tarjetas de este jugador. Intente más tarde.")
+        }
+    }
+    draw_loader(mut v)
+    render_document(v, page_head_tarjetas())
+}
+
+/// 404 page sharing the site layout.
+pub fn render_not_found_page() -> str {
+    let v = web.View.new<web.NoMsg>()
+    draw_header(mut v, "")
+    v.main_el { v =>
+        v.class("main")
+        v.h1 { v =>
+            v.class("not-found-title")
+            v.text("Página no encontrada")
+        }
+        v.p { v =>
+            v.a("/") { v => v.text("Volver al inicio") }
+        }
+    }
+    draw_loader(mut v)
+    let h = page_head()
+    h.robots = "noindex"
+    render_document(v, move h)
+}
