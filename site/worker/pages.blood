@@ -68,12 +68,11 @@ pub fn tarjetas_headers(now_ms: u64) -> Vec<web.Header> {
     move hs
 }
 
-/// API cache headers: browser and CDN both cache until next Thursday.
-pub fn api_headers(now_ms: u64) -> Vec<web.Header> {
+/// API cache headers: browser and edge both cache for five minutes.
+pub fn api_headers() -> Vec<web.Header> {
     let hs = json_headers()
-    let ttl = hcp_util.seconds_to_next_thursday(now_ms)
-    hs.push(web.Header.new("Cache-Control", "public, max-age=${ttl}"))
-    hs.push(web.Header.new("CDN-Cache-Control", "public, max-age=${ttl}"))
+    hs.push(web.Header.new("Cache-Control", "public, max-age=300"))
+    hs.push(web.Header.new("CDN-Cache-Control", "public, max-age=300"))
     move hs
 }
 

@@ -571,17 +571,19 @@ if (!LIVE) {
 
   // 2
   await check("2. /api/find-players?searchString=Gomez returns the oracle JSON list", async () => {
-    const { res, body } = await call("/api/find-players?searchString=Gomez");
+    const { res, body, reqs } = await call("/api/find-players?v=abc1234567&searchString=Gomez");
     assert(res.status === 200, `status ${res.status}`);
     const ct = res.headers.get("content-type") || "";
     assert(ct.toLowerCase().startsWith("application/json"), `content-type ${ct}`);
     const parsed = JSON.parse(body);
     deepEqual(parsed, oraclePlayers, "API players");
+    assert(reqs.length === 1, `expected 1 upstream request, got ${reqs.length}`);
+    assert(reqs[0].body === "TxtApellido=Gomez", `upstream body ${reqs[0].body}`);
   });
 
   // 3
   await check("3. /api/find-players?searchString=ab returns [] with no upstream call", async () => {
-    const { res, body, reqs } = await call("/api/find-players?searchString=ab");
+    const { res, body, reqs } = await call("/api/find-players?v=abc1234567&searchString=ab");
     assert(res.status === 200, `status ${res.status}`);
     deepEqual(JSON.parse(body), [], "empty API result");
     assert(reqs.length === 0, `expected no upstream requests, got ${reqs.length}`);
@@ -739,11 +741,11 @@ if (!LIVE) {
       );
       r = await call("/api/find-players?searchString=Gomez");
       assert(
-        r.res.headers.get("cache-control") === "public, max-age=57600",
+        r.res.headers.get("cache-control") === "public, max-age=300",
         `api cache-control ${r.res.headers.get("cache-control")}`,
       );
       assert(
-        r.res.headers.get("cdn-cache-control") === "public, max-age=57600",
+        r.res.headers.get("cdn-cache-control") === "public, max-age=300",
         `api cdn-cache-control ${r.res.headers.get("cdn-cache-control")}`,
       );
     });

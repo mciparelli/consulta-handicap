@@ -93,8 +93,8 @@ test "versioned asset paths serve the immutable cache header" {
 }
 
 test "generated asset URLs carry a 10-character content hash" {
-    let urls: [str; 5] = [hcp_assets.STYLES_URL, hcp_assets.FAVICON_SVG_URL, hcp_assets.FAVICON_ICO_URL, hcp_assets.BLOOD_DOM_URL, hcp_assets.APP_WASM_URL]
-    let prefixes: [str; 5] = ["/styles.css?v=", "/favicon.svg?v=", "/favicon.ico?v=", "/blood-dom.js?v=", "/app.wasm?v="]
+    let urls: [str; 6] = [hcp_assets.STYLES_URL, hcp_assets.FAVICON_SVG_URL, hcp_assets.FAVICON_ICO_URL, hcp_assets.BLOOD_DOM_URL, hcp_assets.APP_WASM_URL, hcp_assets.API_URL]
+    let prefixes: [str; 6] = ["/styles.css?v=", "/favicon.svg?v=", "/favicon.ico?v=", "/blood-dom.js?v=", "/app.wasm?v=", "/api/find-players?v="]
     for i in 0..urls.len() {
         assert urls[i].starts_with(prefixes[i])
         assert urls[i].len() == prefixes[i].len() + 10u64
@@ -144,12 +144,21 @@ test "GET /api/find-players?searchString=Gomez starts a search" {
     assert enc.ends_with("\n\nTxtApellido=Gomez")
 }
 
+test "GET /api/find-players?v=x&searchString=Gomez still starts a Vista search" {
+    let req = t_req("GET", "https://handicap.example/api/find-players?v=x&searchString=Gomez", "handicap.example", "/api/find-players", "v=x&searchString=Gomez", "handicap.example", false)
+    let enc = hcp_worker.handle_start(req).encode()
+    assert enc.starts_with("FETCH 1 0 POST ${VISTA_URL}\n")
+    assert enc.contains("H:Content-Type:application/x-www-form-urlencoded\n")
+    assert enc.ends_with("\n\nTxtApellido=Gomez")
+}
+
 test "GET /api/find-players?searchString=ab replies with an empty JSON array" {
     let req = t_req("GET", "https://handicap.example/api/find-players?searchString=ab", "handicap.example", "/api/find-players", "searchString=ab", "handicap.example", false)
     let enc = hcp_worker.handle_start(req).encode()
     assert enc.starts_with("REPLY 200\n")
     assert enc.contains("H:Content-Type:application/json; charset=utf-8\n")
-    assert enc.contains("H:Cache-Control:public, max-age=3600\n")
+    assert enc.contains("H:Cache-Control:public, max-age=300\n")
+    assert enc.contains("H:CDN-Cache-Control:public, max-age=300\n")
     assert enc.ends_with("\n\n[]")
 }
 
@@ -200,7 +209,8 @@ test "API resume renders player JSON and no-store on search failure" {
     let enc = hcp_worker.handle_resume(mut conn, 1u32, 200u32, vista.view_of()).encode()
     assert enc.starts_with("REPLY 200\n")
     assert enc.contains("H:Content-Type:application/json; charset=utf-8\n")
-    assert enc.contains("H:Cache-Control:public, max-age=3600\n")
+    assert enc.contains("H:Cache-Control:public, max-age=300\n")
+    assert enc.contains("H:CDN-Cache-Control:public, max-age=300\n")
     assert enc.ends_with("[{\"matricula\":100627,\"fullName\":\"gomez, roberto juan\",\"handicapIndex\":27.1,\"clubName\":\"golf club jose jurado\"}]")
 
     let req2 = t_req("GET", "https://handicap.example/api/find-players?searchString=Gomez", "handicap.example", "/api/find-players", "searchString=Gomez", "handicap.example", false)

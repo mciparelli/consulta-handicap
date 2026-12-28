@@ -120,7 +120,7 @@ pub fn handle_start(req: web.WorkerReq) -> web.WorkerAction {
         let raw_s = hcp_util.query_param(req.query, "searchString")
         let s = raw_s.trim()
         if !hcp_util.is_safe_search(s) {
-            let hs = hcp_pages.api_headers(req_now_ms(req))
+            let hs = hcp_pages.api_headers()
             let body = if method == "HEAD" { "" } else { "[]" }
             return web.WorkerAction.Reply { status: 200u16, headers: move hs, body: body }
         }
@@ -194,7 +194,7 @@ pub fn handle_resume(mut conn: HttpConn, req_id: u32, status: u32, body: [u8]) -
             let players: Vec<hcp_model.Player> = if ok { hcp_vista.parse_players(body) } else { [] }
             if conn.api {
                 let json = hcp_api.players_json(players.view_of())
-                let hs = if ok { hcp_pages.api_headers(now_ms) } else { hcp_pages.json_no_store() }
+                let hs = if ok { hcp_pages.api_headers() } else { hcp_pages.json_no_store() }
                 let out_body = if method == "HEAD" { "" } else { json }
                 return web.WorkerAction.Reply { status: 200u16, headers: move hs, body: move out_body }
             }

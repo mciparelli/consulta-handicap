@@ -581,7 +581,7 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
             s.seq += 1u32
             s.fetch_id = s.seq
             s.fetching = true
-            let url = "/api/find-players?searchString=${hcp_util.form_encode(q)}"
+            let url = "${hcp_assets.API_URL}&searchString=${hcp_util.form_encode(q)}"
             cmds.fetch(s.fetch_id, web.FetchReq.new("GET", url))
             true
         }

@@ -101,7 +101,7 @@ test "debounce timeout fetches the form-encoded API URL" {
     assert cmds.host.len() == 1u64
     assert cmds.host[0].kind == web.CMD_FETCH_EX
     assert cmds.host[0].req_id == s.fetch_id
-    assert payload_of(cmds.host[0]) == "GET\n/api/find-players?searchString=Gom\n\n"
+    assert payload_of(cmds.host[0]) == "GET\n${hcp_assets.API_URL}&searchString=Gom\n\n"
 
     // A new debounce timeout aborts the old fetch and starts a new one with its own id.
     let c1 = web.Cmds.new<hcp_app.Msg>()
@@ -111,7 +111,7 @@ test "debounce timeout fetches the form-encoded API URL" {
     let _ = hcp_app.notify(mut s, web.HostEvent.Timeout(debounce2), mut c2)
     assert c2.host.len() == 2u64
     assert c2.host[0].kind == web.CMD_FETCH_ABORT
-    assert payload_of(c2.host[1]) == "GET\n/api/find-players?searchString=Gom+z\n\n"
+    assert payload_of(c2.host[1]) == "GET\n${hcp_assets.API_URL}&searchString=Gom+z\n\n"
 }
 
 test "FetchOk fills players, opens the list and clears fetching" {
