@@ -89,6 +89,7 @@ pub fn json_no_store() -> Vec<web.Header> {
 priv fn page_head() -> web.Head {
     let h = web.Head.new(PAGE_TITLE)
     h.description = PAGE_DESC
+    h.favicon_svg("/favicon.svg")
     h.favicon_ico("/favicon.ico")
     h.stylesheet("/styles.css")
     h.strict_csp = true

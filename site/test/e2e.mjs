@@ -11,6 +11,7 @@ const LIVE = process.argv.includes("--live");
 const STUB_CSS = "/* stub stylesheet */\n";
 const STUB_WASM = "wasm stub\n";
 const STUB_RUNTIME = "// blood-dom stub\n";
+const STUB_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"></svg>\n';
 const AAG_PREFIX = "https://www.aag.org.ar/cake/Usuarios/getTarjetas/";
 const VISTA_URL = "http://www.vistagolf.com.ar/handicap/FiltroArg.asp";
 
@@ -36,6 +37,9 @@ const env = {
       }
       if (url.pathname === "/favicon.ico") {
         return new Response("ico", { headers: { "content-type": "image/x-icon" } });
+      }
+      if (url.pathname === "/favicon.svg") {
+        return new Response(STUB_SVG, { headers: { "content-type": "image/svg+xml" } });
       }
       if (url.pathname === "/robots.txt") {
         return new Response("User-Agent: *\nAllow: /\n", { headers: { "content-type": "text/plain; charset=utf-8" } });
@@ -355,6 +359,8 @@ if (!LIVE) {
 
   await check("GET / contains header, island form and main message", async () => {
     const { body } = await call("/");
+    assert(body.includes('<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">'), "missing SVG favicon link");
+    assert(body.includes('<link rel="icon" href="/favicon.ico"'), "missing ico favicon link");
     assert(body.includes('<html lang="es">'), "missing lang=es");
     assert(body.includes("<title>Consulta de handicap</title>"), "missing title");
     assert(body.includes("<nav"), "missing nav");
@@ -452,6 +458,21 @@ if (!LIVE) {
     const { res, body } = await call("/app.wasm");
     assert(res.status === 200, `status ${res.status}`);
     assert(body === STUB_WASM, `unexpected body ${JSON.stringify(body)}`);
+    assert(
+      res.headers.get("cache-control") === "public, max-age=60, must-revalidate",
+      `cache-control ${res.headers.get("cache-control")}`,
+    );
+    assert(
+      res.headers.get("cdn-cache-control") === "public, max-age=3600, stale-while-revalidate=86400",
+      `cdn-cache-control ${res.headers.get("cdn-cache-control")}`,
+    );
+    assertSecurityHeaders(res);
+  });
+
+  await check("GET /favicon.svg serves the stub asset with cache header", async () => {
+    const { res, body } = await call("/favicon.svg");
+    assert(res.status === 200, `status ${res.status}`);
+    assert(body === STUB_SVG, `unexpected body ${JSON.stringify(body)}`);
     assert(
       res.headers.get("cache-control") === "public, max-age=60, must-revalidate",
       `cache-control ${res.headers.get("cache-control")}`,

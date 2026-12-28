@@ -31,6 +31,7 @@ test "GET / renders the home page with security headers" {
     assert enc.contains("<title>Consulta de handicap</title>")
     assert enc.contains("<meta name=\"description\" content=\"Consulta de handicap\">")
     assert enc.contains("<link rel=\"stylesheet\" href=\"/styles.css\">")
+    assert enc.contains("<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\" sizes=\"any\">")
     assert enc.contains("<link rel=\"icon\" href=\"/favicon.ico\"")
     assert enc.contains("<nav")
     assert enc.contains("<a href=\"/\"")
@@ -59,7 +60,7 @@ test "HEAD / replies with an empty body" {
 }
 
 test "static paths return asset actions with cache headers" {
-    let paths: [str; 5] = ["/styles.css", "/favicon.ico", "/robots.txt", "/blood-dom.js", "/app.wasm"]
+    let paths: [str; 6] = ["/styles.css", "/favicon.ico", "/favicon.svg", "/robots.txt", "/blood-dom.js", "/app.wasm"]
     for i in 0..paths.len() {
         let p = paths[i]
         let req = t_req("GET", "https://handicap.example${p}", "handicap.example", p, "", "handicap.example", false)
