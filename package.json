@@ -11,10 +11,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@chromatic-com/playwright": "^0.12.8",
     "@elysiajs/html": "^1.1.1",
     "@kitajs/html": "^4.2.5",
     "@libsql/client": "^0.14.0",
     "cheerio": "^1.0.0",
+    "chromatic": "^16.0.0",
     "elysia": "^1.1.26"
   },
   "devDependencies": {
