@@ -359,14 +359,18 @@ if (!LIVE) {
 
   await check("GET / contains header, island form and main message", async () => {
     const { body } = await call("/");
-    assert(body.includes('<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">'), "missing SVG favicon link");
-    assert(body.includes('<link rel="icon" href="/favicon.ico"'), "missing ico favicon link");
+    assert(
+      /<link rel="icon" href="\/favicon\.svg\?v=[0-9a-f]{10}" type="image\/svg\+xml" sizes="any">/.test(body),
+      "missing versioned SVG favicon link",
+    );
+    assert(/<link rel="icon" href="\/favicon\.ico\?v=[0-9a-f]{10}" sizes="48x48">/.test(body), "missing versioned ico favicon link");
+    assert(/<link rel="stylesheet" href="\/styles\.css\?v=[0-9a-f]{10}">/.test(body), "missing versioned stylesheet link");
     assert(body.includes('<html lang="es">'), "missing lang=es");
     assert(body.includes("<title>Consulta de handicap</title>"), "missing title");
     assert(body.includes("<nav"), "missing nav");
     assert(body.includes('href="/"') && body.includes("Consulta de hándicap"), "missing header link text");
     assert(body.includes('data-bw-island="player-chooser"'), "missing island wrapper");
-    assert(body.includes('data-bw-src="/app.wasm"'), "missing island src");
+    assert(/data-bw-src="\/app\.wasm\?v=[0-9a-f]{10}"/.test(body), "missing versioned island src");
     assert(body.includes('data-bw-on="load"'), "missing island trigger");
     assert(body.includes('method="get"') && body.includes('action="/"'), "missing search form");
     assert(body.includes('class="chooser-input"') && body.includes('name="q"'), "missing search input");
@@ -380,7 +384,10 @@ if (!LIVE) {
     assert(body.includes("Elija un jugador para consultar sus últimas 20 tarjetas."), "missing main message");
     assert(body.includes('id="tarjetas-loader"'), "missing tarjetas-loader placeholder");
     assert(body.includes("Cargando tarjetas del jugador..."), "missing loader text");
-    assert(body.includes('<script type="module" src="/blood-dom.js"></script>'), "missing blood-dom module script");
+    assert(
+      /<script type="module" src="\/blood-dom\.js\?v=[0-9a-f]{10}"><\/script>/.test(body),
+      "missing versioned blood-dom module script",
+    );
     assert(!body.includes("__bw_q"), "unexpected inline island script");
     assert(!body.includes("<script>"), "unexpected inline script tag");
   });
@@ -482,6 +489,30 @@ if (!LIVE) {
       `cdn-cache-control ${res.headers.get("cdn-cache-control")}`,
     );
     assertSecurityHeaders(res);
+  });
+
+  await check("versioned asset URLs are served immutable", async () => {
+    const cases = [
+      ["/styles.css", STUB_CSS],
+      ["/favicon.ico", "ico"],
+      ["/favicon.svg", STUB_SVG],
+      ["/blood-dom.js", STUB_RUNTIME],
+      ["/app.wasm", STUB_WASM],
+    ];
+    for (const [p, expected] of cases) {
+      const { res, body } = await call(`${p}?v=abc1234567`);
+      assert(res.status === 200, `${p} status ${res.status}`);
+      assert(body === expected, `${p} unexpected body ${JSON.stringify(body)}`);
+      assert(
+        res.headers.get("cache-control") === "public, max-age=31536000, immutable",
+        `${p} cache-control ${res.headers.get("cache-control")}`,
+      );
+      assert(
+        res.headers.get("cdn-cache-control") === null,
+        `${p} unexpected cdn-cache-control ${res.headers.get("cdn-cache-control")}`,
+      );
+      assertSecurityHeaders(res);
+    }
   });
 
   await check("GET /nope returns 404 with the not-found message", async () => {

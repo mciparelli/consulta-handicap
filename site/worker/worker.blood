@@ -93,7 +93,7 @@ priv fn has_empty_query(req: web.WorkerReq) -> bool {
 
 pub fn handle_start(req: web.WorkerReq) -> web.WorkerAction {
     if req.path == "/styles.css" || req.path == "/favicon.ico" || req.path == "/favicon.svg" || req.path == "/robots.txt" || req.path == "/blood-dom.js" || req.path == "/app.wasm" {
-        let hs = hcp_pages.asset_headers()
+        let hs = hcp_pages.asset_headers(req.query)
         return web.WorkerAction.asset_with(move hs, false)
     }
     let method = req.method.clone()

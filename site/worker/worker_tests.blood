@@ -30,20 +30,20 @@ test "GET / renders the home page with security headers" {
     assert enc.contains("<html lang=\"es\">")
     assert enc.contains("<title>Consulta de handicap</title>")
     assert enc.contains("<meta name=\"description\" content=\"Consulta de handicap\">")
-    assert enc.contains("<link rel=\"stylesheet\" href=\"/styles.css\">")
-    assert enc.contains("<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\" sizes=\"any\">")
-    assert enc.contains("<link rel=\"icon\" href=\"/favicon.ico\"")
+    assert enc.contains("<link rel=\"stylesheet\" href=\"${hcp_assets.STYLES_URL}\">")
+    assert enc.contains("<link rel=\"icon\" href=\"${hcp_assets.FAVICON_SVG_URL}\" type=\"image/svg+xml\" sizes=\"any\">")
+    assert enc.contains("<link rel=\"icon\" href=\"${hcp_assets.FAVICON_ICO_URL}\" sizes=\"48x48\">")
     assert enc.contains("<nav")
     assert enc.contains("<a href=\"/\"")
     assert enc.contains("Consulta de hándicap")
-    assert enc.contains("<div data-bw-island=\"player-chooser\" data-bw-src=\"/app.wasm\" data-bw-on=\"load\">")
+    assert enc.contains("<div data-bw-island=\"player-chooser\" data-bw-src=\"${hcp_assets.APP_WASM_URL}\" data-bw-on=\"load\">")
     assert enc.contains("<div data-b=\"1\" class=\"chooser\">")
     assert enc.contains("<form data-b=\"2\" method=\"get\" action=\"/\">")
     assert enc.contains("<input data-b=\"3\" type=\"text\" class=\"chooser-input\" placeholder=\"Matrícula o apellido\" autocomplete=\"off\" role=\"combobox\" aria-expanded=\"false\" aria-controls=\"player-results\" aria-autocomplete=\"list\" value=\"\" name=\"q\">")
     assert !enc.contains("<button")
     assert !enc.contains("Buscar")
     assert enc.contains("aria-hidden=\"true\"")
-    assert enc.contains("<script type=\"module\" src=\"/blood-dom.js\"></script>")
+    assert enc.contains("<script type=\"module\" src=\"${hcp_assets.BLOOD_DOM_URL}\"></script>")
     assert enc.contains("<p class=\"intro\">Elija un jugador para consultar sus últimas 20 tarjetas.</p>")
     assert enc.contains("<div id=\"tarjetas-loader\" hidden role=\"status\" aria-live=\"polite\">")
     assert enc.contains("Cargando tarjetas del jugador...")
@@ -72,6 +72,32 @@ test "static paths return asset actions with cache headers" {
         assert enc.contains("H:Referrer-Policy:strict-origin-when-cross-origin\n")
         assert enc.contains("H:Cross-Origin-Opener-Policy:same-origin\n")
         assert enc.contains("H:Content-Security-Policy:")
+    }
+}
+
+test "versioned asset paths serve the immutable cache header" {
+    let paths: [str; 6] = ["/styles.css", "/favicon.ico", "/favicon.svg", "/robots.txt", "/blood-dom.js", "/app.wasm"]
+    for i in 0..paths.len() {
+        let p = paths[i]
+        let query = "v=abc1234567"
+        let req = t_req("GET", "https://handicap.example${p}?${query}", "handicap.example", p, query, "handicap.example", false)
+        let enc = hcp_worker.handle_start(req).encode()
+        assert enc.starts_with("ASSET 1 0\n")
+        assert enc.contains("H:Cache-Control:public, max-age=31536000, immutable\n")
+        assert !enc.contains("H:CDN-Cache-Control:")
+        assert enc.contains("H:X-Content-Type-Options:nosniff\n")
+        assert enc.contains("H:Referrer-Policy:strict-origin-when-cross-origin\n")
+        assert enc.contains("H:Cross-Origin-Opener-Policy:same-origin\n")
+        assert enc.contains("H:Content-Security-Policy:")
+    }
+}
+
+test "generated asset URLs carry a 10-character content hash" {
+    let urls: [str; 5] = [hcp_assets.STYLES_URL, hcp_assets.FAVICON_SVG_URL, hcp_assets.FAVICON_ICO_URL, hcp_assets.BLOOD_DOM_URL, hcp_assets.APP_WASM_URL]
+    let prefixes: [str; 5] = ["/styles.css?v=", "/favicon.svg?v=", "/favicon.ico?v=", "/blood-dom.js?v=", "/app.wasm?v="]
+    for i in 0..urls.len() {
+        assert urls[i].starts_with(prefixes[i])
+        assert urls[i].len() == prefixes[i].len() + 10u64
     }
 }
 

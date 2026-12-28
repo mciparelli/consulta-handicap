@@ -38,8 +38,13 @@ pub fn json_headers() -> Vec<web.Header> {
 }
 
 /// Asset action headers: security headers plus a short browser cache window; the CDN keeps it longer.
-pub fn asset_headers() -> Vec<web.Header> {
+/// Versioned requests (`?v=<hash>`) are immutable for a year (no CDN override needed).
+pub fn asset_headers(query: str) -> Vec<web.Header> {
     let hs = security_headers()
+    if !hcp_util.query_param(query, "v").is_empty() {
+        hs.push(web.Header.new("Cache-Control", "public, max-age=31536000, immutable"))
+        return hs
+    }
     hs.push(web.Header.new("Cache-Control", "public, max-age=60, must-revalidate"))
     hs.push(web.Header.new("CDN-Cache-Control", "public, max-age=3600, stale-while-revalidate=86400"))
     move hs
@@ -89,9 +94,9 @@ pub fn json_no_store() -> Vec<web.Header> {
 priv fn page_head() -> web.Head {
     let h = web.Head.new(PAGE_TITLE)
     h.description = PAGE_DESC
-    h.favicon_svg("/favicon.svg")
-    h.favicon_ico("/favicon.ico")
-    h.stylesheet("/styles.css")
+    h.favicon_svg(hcp_assets.FAVICON_SVG_URL)
+    h.favicon_ico(hcp_assets.FAVICON_ICO_URL)
+    h.stylesheet(hcp_assets.STYLES_URL)
     h.strict_csp = true
     h.view_transitions = true
     move h
@@ -116,7 +121,7 @@ priv fn draw_header(mut v: web.View<web.NoMsg>, query: str) {
             v.island_of<web.NoMsg, hcp_app.State, hcp_app.Msg>(
                 web.IslandSpec {
                     name: "player-chooser",
-                    src: "/app.wasm",
+                    src: hcp_assets.APP_WASM_URL,
                     trigger: .Load,
                     state: search.clone(),
                 },
@@ -165,6 +170,7 @@ priv fn draw_loader(mut v: web.View<web.NoMsg>) {
 priv fn render_document(v: web.View<web.NoMsg>, move head: web.Head) -> str {
     let d = web.Document.from_view(move head, v)
     d.lang = "es"
+    d.runtime_src = hcp_assets.BLOOD_DOM_URL
     web.Document.render(d)
 }
 
